@@ -24,7 +24,7 @@ sample_data/
 .Research_NVLabServer/
 
 # Logs
-ExperimentsRecord.xlsx
+#ExperimentsRecord.xlsx
 
 # STL files
 *.stl

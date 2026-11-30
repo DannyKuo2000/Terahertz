@@ -283,6 +283,7 @@ OPTICAL_CHAIN = [
     {"type": "diffractive", "name": "Lens2ToCamera", "index": 5},
     {"type": "sensor", "name": "SensorLayer"},
 ]
+ENCODER_CONFIG["OPTICAL_CHAIN"] = OPTICAL_CHAIN  #! Make the declarative chain available to ONN(config=ENCODER_CONFIG).
 
 
 # --------------------------------------------------

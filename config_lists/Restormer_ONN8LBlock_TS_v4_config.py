@@ -346,9 +346,9 @@ AUTOENCODER_CONFIG = {
 RESTORMER_261106_CONFIG = dict(RESTORMER_CONFIG)
 RESTORMER_261106_CONFIG.update({
     # Stage 2: load a teacher-only checkpoint and freeze ONN + teacher.
-    "fixed_teacher_and_onn": True,
+    "fixed_teacher_and_onn": False,
     "teacher_checkpoint_path": "checkpoints_weights/TeacherOnly_v1/best_model.pth",  # Server path to teacher-only best_model.pth or full checkpoint.
-    "teacher_use_energy": False,  # False: [amplitude, sin(phase), cos(phase)], True:  [energy=amplitude**2, sin(phase), cos(phase)]
+    "teacher_use_energy": True,  # False: [amplitude, sin(phase), cos(phase)], True:  [energy=amplitude**2, sin(phase), cos(phase)]
     "teacher_dim": 8,  #! dim in each layer: teacher_dim, teacher_dim*2, teacher_dim*4, teacher_dim*8
     "teacher_heads": [1, 2, 4, 8],  #! each head should be factors of teacher_dim, teacher_dim*2, teacher_dim*4, teacher_dim*8
     "teacher_num_blocks": [4, 6, 6, 8],
@@ -403,9 +403,9 @@ TRAINING_CONFIG = {
     "grad_accum_steps": 1,  # number of mini batches  #!
     
     # === Training hyperparameters ===
-    "global_batch_size": 200,  #!
+    "global_batch_size": 140,  #!
     "epochs": 5000,
-    "max_iterations": 625_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
+    "max_iterations": 1_000_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
     # "max_iterations": 1_500_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
 
     # loss
@@ -413,7 +413,7 @@ TRAINING_CONFIG = {
 
     # Optimizer
     "optimizer": "AdamW",
-    "learning_rate": 3*3e-4,  # original learning rate: 3e-4
+    "learning_rate": 2*3e-4,  # original learning rate: 3e-4
     "optimizer_params": {  # params for AdamW
         "betas": (0.9, 0.999),
         "weight_decay": 1e-4,
@@ -424,8 +424,8 @@ TRAINING_CONFIG = {
     "scheduler_type": "CosineAnnealingLR",
     "scheduler_params": {
         # "T_max": 1_500_000,  # how many scheduler.step() to reach "eta_min"
-        "T_max": 625_000,
-        "eta_min": 5*1e-8,  # original eta_min: 1e-6,
+        "T_max": 1_000_000,
+        "eta_min": 3.5*1e-8,  # original eta_min: 1e-6,
     },
 
     # ====== Phase Local Contrast loss =======
@@ -449,7 +449,7 @@ TESTING_CONFIG = {
     # === Parallel ===
     "distributed": False,
     "num_workers": 0,  # using 0 in single GPU
-    "batch_size": 128,
+    "batch_size": 128,  # Global batch size for test261106.py; split evenly across GPUs.
 
     # === Binary-output evaluation ===
     #!  When enabled, reconstruction output is thresholded before MSE/PSNR/SSIM.
@@ -470,6 +470,10 @@ TESTING_CONFIG = {
     "results_save_name_suffix": '_metrics.json',
     "save_first_n_reconstructions": 10,
     "save_frequency_domain_panels": True,  # save frequency domain comparison
+    "save_latent_panel": True,  # Student's camera energy input; phase is diagnostic only.
+    "latent_projection_mode": "mean_abs",
+    "latent_resize_to_output": True,
+    "latent_cmap": "gray",
     "fixed_comparison_seed": 42,
     "fixed_comparison_count": 10,
     "save_mse_ranked_panels": True,  # generate MSE-ranked panels for the best, middle, and worst reconstructions

@@ -1286,6 +1286,7 @@ class ONN(nn.Module):
                 "sensor_psf_enabled": sensor_psf_enabled,
                 "sensor_psf_sigma": sensor_psf_sigma,
                 "sensor_psf_kernel_size": sensor_psf_kernel_size,
+                "use_target_resize": use_target_resize,
                 "simulation_pitch": simulation_pitch,
                 "target_pitch": target_pitch,
                 "bin_size": bin_size,
@@ -1308,6 +1309,21 @@ class ONN(nn.Module):
                 self.layers.append(layer)
                 self.layer_names.append(f"{total_index}_{layer_name}")
                 total_index += 1
+
+            # Input preprocessing is automatic, just like the legacy path.
+            # OPTICAL_CHAIN describes the optical elements after this step.
+            t0 = transform_configs[0]
+            append_named_layer(
+                CropResizeDisplacePad(
+                    crop_size=t0["crop_size"],
+                    resize_size=t0["resize_size"],
+                    displace=t0["displace_size"],
+                    pad_size=t0["pad_size"],
+                    binary=t0.get("binary", False),
+                    binary_threshold=t0.get("binary_threshold", 0.5),
+                ),
+                t0["name"],
+            )
 
             for spec in optical_chain:
                 if not isinstance(spec, dict) or "type" not in spec:
