@@ -26,6 +26,16 @@ sample_data/
 # Logs
 #ExperimentsRecord.xlsx
 
+# other_resources: dataset preprocessing scripts
+other_resources/rename_auto_datasets.py
+other_resources/rename_capture_files.py
+other_resources/rename_first9_datasets.py
+other_resources/rename_manual_datasets.py
+other_resources/merge_first9_into_59.py
+other_resources/pad_dataset_prefixes.py
+other_resources/copy_ground_truth_new2_images.py
+
+
 # STL files
 *.stl
 
@@ -34,3 +44,6 @@ sample_data/
 
 # PNG 
 *.png
+
+# Thesis
+Thesis/ 

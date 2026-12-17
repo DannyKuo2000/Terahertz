@@ -19,6 +19,8 @@ from dataset import get_dataloaders
 import torch.nn.functional as F
 import torchvision.utils as vutils
 from model.opticalSimulation import MaterialLayer, SensorLayer
+from model.model_factory import shift_tensor_zero_fill
+from shared_training_utils import init_distributed
 
 
 def get_model_device(model):
@@ -757,16 +759,6 @@ def onn_output_debug(model, config, dataset):
 
 
 
-def shift_tensor_zero_fill(x, dy, dx):
-    result = torch.zeros_like(x)
-    height, width = x.shape[-2:]
-    y0, y1 = max(0, -dy), min(height, height - dy)
-    x0, x1 = max(0, -dx), min(width, width - dx)
-    if y1 > y0 and x1 > x0:
-        result[..., y0 + dy:y1 + dy, x0 + dx:x1 + dx] = x[..., y0:y1, x0:x1]
-    return result
-
-
 def run_model_test(model_factory, checkpoint_loader, dataset_config, settings, model_label):
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     distributed = bool(settings.get("distributed", False))
@@ -783,7 +775,7 @@ def run_model_test(model_factory, checkpoint_loader, dataset_config, settings, m
     initialized = False
     try:
         if world_size > 1:
-            dist.init_process_group(backend="nccl" if device.type == "cuda" else "gloo")
+            init_distributed(settings, device)
             initialized = True
         rank = dist.get_rank() if initialized else 0
         model = model_factory().to(device)
@@ -838,6 +830,10 @@ def evaluate_reconstruction(model, checkpoint, dataset_config, settings, device,
             imgs = imgs.to(device)
             imgs = shift_tensor_zero_fill(imgs, dy, dx)
             output = model(imgs)
+            if isinstance(output, dict):
+                output = output["output"]
+            if torch.is_complex(output):
+                output = output.abs()
             if output.shape != imgs.shape:
                 raise ValueError(f"Prediction/GT shape mismatch: {output.shape} vs {imgs.shape}")
             if settings.get("binary_output_for_metrics", False):
@@ -897,6 +893,11 @@ def evaluate_reconstruction(model, checkpoint, dataset_config, settings, device,
             "intensity+phase" if getattr(model, "teacher_use_energy", False) else "amplitude+phase"
         )
     (results / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    if settings.get("results_save_name_suffix"):
+        # Preserve filenames consumed by scripts written for the original test.py.
+        legacy = results / (checkpoint.name + settings["results_save_name_suffix"])
+        legacy.write_text(json.dumps({k: metrics[k] for k in ("MSE", "PSNR", "SSIM")}, indent=2),
+                          encoding="utf-8")
     with (results / "per_sample_metrics.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(["index", "mse", "psnr", "ssim"])
@@ -926,7 +927,7 @@ def evaluate_reconstruction(model, checkpoint, dataset_config, settings, device,
 def export_analyses(model, dataset, all_imgs, all_recons, rows, model_name, settings):
     """Run the same analysis functions used by baseline test.py, on rank zero."""
     all_mses = [row[1] for row in rows]
-    if settings.get("onn_debug", False):
+    if settings.get("onn_debug", False) and getattr(model, "encoder", None) is not None:
         with torch.no_grad():
             onn_output_debug(model, settings, dataset)
     if all_imgs is not None:

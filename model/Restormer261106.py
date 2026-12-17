@@ -1,11 +1,9 @@
 """
 Teacher/student Restormer variant for the 2026-11-06 experiment.
 
-The student keeps the existing RestormerOfficial interface.  The teacher is
-smaller and is used only when a training-time optical field is supplied.
+The teacher takes a three-channel optical field. Restormer pairs can
+distill eight matched stages even when their block counts differ.
 """
-
-import copy
 
 import torch
 import torch.nn as nn
@@ -13,21 +11,20 @@ import torch.nn as nn
 from model.RestormerOfficial import Restormer as OfficialRestormer
 
 
+def teacher_settings(config):
+    """Per-stage widths and depths can differ from those of the student."""
+    return dict(config, inp_channels=3, dim=config.get("teacher_dim", 16),
+                num_blocks=config.get("teacher_num_blocks", [1, 2, 2, 2]),
+                heads=config.get("teacher_heads", [1, 2, 4, 8]),
+                num_refinement_blocks=config.get("teacher_num_refinement_blocks", 2))
+
+
 class Restormer(nn.Module):
     #! [TEACHER-STUDENT-261106] Begin: Student/teacher wrapper
-    def __init__(self, config):
-        super(Restormer, self).__init__()
-        self.student = OfficialRestormer(config)
-
-        teacher_config = copy.deepcopy(config)
-        teacher_config["dim"] = config.get("teacher_dim", 16)
-        teacher_config["num_blocks"] = config.get("teacher_num_blocks", [1, 2, 2, 2])
-        teacher_config["heads"] = config.get("teacher_heads", [1, 2, 4, 8])
-        teacher_config["num_refinement_blocks"] = config.get("teacher_num_refinement_blocks", 2)
-        #! [TEACHER-STUDENT-261106] Teacher directly consumes
-        # amplitude/sin(phase)/cos(phase), avoiding a 3->1 information bottleneck.
-        teacher_config["inp_channels"] = 3
-        teacher_config["out_channels"] = config["out_channels"]
+    def __init__(self, config, *, student=None):
+        super().__init__()
+        self.student = OfficialRestormer(config) if student is None else student
+        teacher_config = teacher_settings(config)
         # Kept as a named module for checkpoint/interface compatibility.
         self.teacher_input_projection = nn.Identity()
         self.teacher = OfficialRestormer(teacher_config)
@@ -45,6 +42,10 @@ class Restormer(nn.Module):
         self._student_features = {}
         self._teacher_features = {}
         self._feature_hooks = []
+        if student is not None:
+            # Other backbones support output distillation without Restormer hooks.
+            self.teacher_feature_projections = nn.ModuleDict()
+            return
         for name in feature_names:
             self._feature_hooks.append(
                 getattr(self.student, name).register_forward_hook(

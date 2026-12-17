@@ -29,6 +29,7 @@ DATASET_CONFIG = {
     "test_ratio": None ,    #! Currently unused; use test_root for an independent Custom test set
     "resize": 100, # resize shortest side to 128. e.g. 267 or None
     "center_crop": None, #(400, 400), # e.g. (400, 400) or None
+    #! [未接上] dataset.py 未讀取此區塊；下列 rotation/affine 開關與參數目前不生效。
     "augmentation": {
         "use_random_rotation": False,
         "rotation_degrees": 0,
@@ -162,7 +163,7 @@ ENCODER_CONFIG = {
     ],
     
     #====== MaterialLayer ======
-    "num_layers": 0,  # Number of material layers
+    "num_layers": 0,  #! [未使用] 不控制 material 層數；目前由 OPTICAL_CHAIN 指定，實際為 3 層。
     "material_configs": [
         {
             "name": "Material1",
@@ -267,9 +268,10 @@ ENCODER_CONFIG = {
 
 
     #====== Final Process ====== simulate as Brightness and Contrast
+    #! [實際行為] ONN.forward 在每一個 layer 後套用 gain/bias，並非只套用最終輸出。
     "gain": 1, 
     "bias": 0/255, # should between 0 ~ 1, e.g. 0.001, 1/255
-    "noise_level": 0,
+    "noise_level": 0,  #! [未接上] ONN 只儲存此值，forward 未使用；SensorNoiseLayer 另用 noise_std。
 }
 
 
@@ -340,10 +342,11 @@ RESTORMER_CONFIG = {
 # --------------------------------------------------
 # Autoencoder Configuration
 # --------------------------------------------------
+#! [未接上] train_teacher_only.py 雖 import 此區塊，但 TeacherOnlyAutoencoder 未讀取其中開關。
 AUTOENCODER_CONFIG = {
     "use_encoder": True, # switch
     "use_decoder": True, # switch
-    "return_phases": True, # switch，for calculation of Phase local contrast loss
+    "return_phases": True, #! [未使用] 不會控制 teacher-only 的回傳格式，也不會啟用 phase loss。
 }
 
 #! [TEACHER-STUDENT-261106] Begin: Integrated teacher/student configuration
@@ -356,6 +359,8 @@ RESTORMER_261106_CONFIG.update({
     "teacher_heads": [1, 2, 4, 8],  #! each head should be factors of teacher_dim, teacher_dim*2, teacher_dim*4, teacher_dim*8
     "teacher_num_blocks": [4, 6, 6, 8],
     "teacher_num_refinement_blocks": 3,
+    #! [未使用於 teacher-only] 下列 loss 權重供 teacher/student 流程使用；
+    #! train_teacher_only.py 直接令 loss = teacher_loss，未讀取這三欄。
     "teacher_loss_weight": 1.0,
     "distillation_loss_weight": 0.0,
     "feature_distillation_weight": 0.05,
@@ -365,7 +370,7 @@ RESTORMER_261106_CONFIG.update({
 #! [TEACHER-ONLY] Configuration consumed by train_teacher_only.py.
 TEACHER_ONLY_CONFIG = dict(RESTORMER_261106_CONFIG)
 TEACHER_ONLY_CONFIG.update({
-    "teacher_only": True,
+    "teacher_only": True,  #! [識別欄位] train_teacher_only.py 未讀取；改 False 不會切換成 teacher/student 訓練。
 })
 
 # --------------------------------------------------
@@ -400,6 +405,7 @@ TRAINING_CONFIG = {
     
     # ====== Experiments hyperparameters ======
     # === Debug ===
+    #! [未接上] train_teacher_only.py 的 profiling 程式碼被註解；下列兩欄目前不生效。
     "enable_profiling": False,  # extra info: para number, runtime  #! This would consume a lot of computation
     "profile_steps": 0,  # how many iteration to print out extra info
 
@@ -408,6 +414,7 @@ TRAINING_CONFIG = {
     "num_workers": 3,  # using 0 in single GPU
     
     # === Memory and Time Optimization ===
+    #! [未接上] train_teacher_only.py 未啟用 AMP；use_amp=True 也不會啟用 autocast/GradScaler。
     "use_amp": False,  #! Automatic Mixed Precision (AMP): for reduction calculation cost and memory. This may cause training error in optical simulation
     "grad_accum_steps": 1,  # number of mini batches  #!
     
@@ -438,6 +445,9 @@ TRAINING_CONFIG = {
     },
 
     # ====== Phase Local Contrast loss =======
+    #! [未接上] train_teacher_only.py 未呼叫 local_contrast_loss 或將其加入總 loss。
+    #! 此區塊的 return_phases/plc_loss_weight/plc_sigma/use_weight/loss_mode 目前全部不生效。
+    #! 此處 return_phases 不同於 ENCODER_CONFIG 的回傳格式開關。
     "return_phases": False,  # add Phase local contrast loss. Switch
     "plc_loss_weight": 1e-4,  # loss weight of phase local contrast loss
     "plc_sigma": 100,  # std
@@ -446,9 +456,10 @@ TRAINING_CONFIG = {
     #"margin":  # for margin mode only
 
     #! Small input translation robustness training
+    #! [未接上] train_teacher_only.py 未讀取此區塊；下列三個 shift 欄位目前全部不生效。
     "use_shift_consistency": False,  #! Switch
     "shift_consistency_max_pixels": 5,
-    "shift_consistency_target": "shifted_ground_truth",  #! don't change
+    "shift_consistency_target": "shifted_ground_truth",  #! [未使用] 此欄位不會改變訓練目標。
 }
 
 # --------------------------------------------------

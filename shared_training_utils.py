@@ -1,9 +1,26 @@
 """Shared, model-agnostic training helpers for baseline and 261106 runs."""
 
+import csv
+import math
 import os
 import random
+import time
+from pathlib import Path
 
 import torch
+import torch.distributed as dist
+from torchvision.utils import make_grid
+
+
+def init_distributed(settings, device):
+    default = "nccl" if device.type == "cuda" and os.name != "nt" else "gloo"
+    kwargs = {}
+    # FileStore supports local Windows builds where TCPStore is unavailable.
+    if settings.get("ddp_store_path"):
+        world = int(os.environ["WORLD_SIZE"])
+        path = str(Path(settings["ddp_store_path"]).resolve())
+        kwargs.update(store=dist.FileStore(path, world), world_size=world, rank=int(os.environ["RANK"]))
+    dist.init_process_group(backend=settings.get("backend", default), **kwargs)
 
 
 def capture_rng_state():
@@ -20,9 +37,10 @@ def restore_rng_state(state):
     if state.get("python") is not None:
         random.setstate(state["python"])
     if state.get("torch") is not None:
-        torch.set_rng_state(state["torch"])
+        torch.set_rng_state(torch.as_tensor(state["torch"], dtype=torch.uint8, device="cpu").contiguous())
     if torch.cuda.is_available() and state.get("cuda") is not None:
-        torch.cuda.set_rng_state_all(state["cuda"])
+        torch.cuda.set_rng_state_all([torch.as_tensor(rng, dtype=torch.uint8, device="cpu").contiguous()
+                                      for rng in state["cuda"]])
 
 
 def save_training_checkpoint(path, state):
@@ -51,3 +69,49 @@ def restore_training_state(checkpoint, model=None, optimizer=None, scheduler=Non
         checkpoint.get("global_step", 0),
         checkpoint.get("best_loss", float("inf")),
     )
+
+
+def psnr(mse):
+    return -10 * math.log10(mse) if mse > 0 else float("inf")
+
+
+def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, model):
+    train_loss, train_mse = train
+    val_loss, val_mse = val
+    allocated = reserved = 0
+    if device.type == "cuda":
+        allocated = torch.cuda.max_memory_allocated(device) / 1024**2
+        reserved = torch.cuda.max_memory_reserved(device) / 1024**2
+    values = {
+        "train/loss": train_loss, "val/loss": val_loss,
+        "train/MSE": train_mse, "val/MSE": val_mse,
+        "train/PSNR": psnr(train_mse), "val/PSNR": psnr(val_mse),
+    }
+    if settings.get("csv_log_enabled", True):
+        path = Path(settings.get("csv_log_path") or
+                    Path(settings["checkpoints_weights_save_dir"]) / "training_log.csv")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", newline="") as handle:
+            csv_log = csv.writer(handle)
+            if handle.tell() == 0:
+                csv_log.writerow(["epoch", *(k.replace("/", "_") for k in values), "lr",
+                                  "epoch_time_sec", "gpu_mem_allocated_mb", "gpu_mem_reserved_mb", "timestamp"])
+            csv_log.writerow([epoch + 1, *values.values(), lr, seconds, allocated, reserved,
+                              time.strftime("%Y-%m-%d %H:%M:%S")])
+    if settings.get("tb_log_lr", True):
+        values["lr"] = lr
+    if settings.get("tb_log_epoch_time", True):
+        values["time/epoch_sec"] = seconds
+    if settings.get("tb_log_gpu_memory", True) and device.type == "cuda":
+        values.update({"gpu/memory_allocated_mb": allocated, "gpu/memory_reserved_mb": reserved})
+    decoder = getattr(model, "decoder", None)
+    decoder = getattr(decoder, "student", decoder)
+    for i, gamma in enumerate(getattr(decoder, "refinement_recovery_gammas", ())):
+        values[f"hf_recovery/gamma_{i+1}"] = gamma.item()
+    for key, value in values.items():
+        writer.add_scalar(key, value, epoch)
+    if examples is not None:
+        for key, batch in zip(("input", "output"), examples):
+            grid = make_grid(batch.detach().cpu(), normalize=True, scale_each=True)
+            writer.add_image(f"reconstruction/{key}", grid, epoch)
+    writer.flush()

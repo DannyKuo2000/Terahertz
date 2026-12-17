@@ -26,9 +26,11 @@ ENCODER_CONFIG = {  # input could be image or file
     # "image_path": "data/GroundTruthNew/Plate4_sample/Plate4_s17_33_lower_C.png",
     # "image_path": "data/GroundTruthNew/Plate4_sample/Plate4_s19_31_lower_C.png",
     # "image_path": "data/GroundTruthNew/GeoPlate",
-    "image_path": "data/GroundTruthNew/Plate1_sample",
+    # "image_path": "data/GroundTruthNew/Plate1_sample",
+    # "image_path": "data/dataset_59_GT/plate_01",
+    "image_path": "data/dataset_first9_GT/GeoPlate",  # input image path or directory
     
-
+    "save_path": "data/dataset_first9_imaging/GeoPlate",
     # "save_path": "results/OpticalExp260908/GroundTruth-800-v1/004",
     # "save_path": "results/OpticalExp260908/Plate4_s01_00_cross",
     # "save_path": "results/OpticalExp260908/Plate4_s10_10_upper_B",
@@ -42,21 +44,21 @@ ENCODER_CONFIG = {  # input could be image or file
     # "save_path": "results/OpticalExp260921/Plate4_s17_33_lower_C",
     # "save_path": "results/OpticalExp260921/Plate4_s19_31_lower_C",
     # "save_path": "results/ImagingGroundTruth/GeoPlate",
-    "save_path": "results/ImagingGroundTruth/Plate1_sample",
-    # "save_path": "results/OpticalExp261001/Plate4_sample/Plate4_s01_00_cross",
+    # "save_path": "results/dataset_59_GT/plate_01",
+    
 
     #====== Transformation for input image ======
     "transform_configs": [
         {
             "name": "InputTransform",
             "crop_size": None,  # crop size, e.g., (H, W)
-            "resize_size": (160, 160),  # resize size, e.g., (H, W)
+            "resize_size": (160, 160),#(1143, 1143),  # resize size, e.g., (H, W)
 
             "binary": True,  # crop/resize 後是否二值化；ToTensor() 後使用 0~1
             "binary_threshold": 0.5,  # 約等同原始 0~255 灰階的 128
             
             "displace_size": (0, 0),#(int(30*3483/400), int(100*3483/400)),  # displace size, e.g., (H, W), down & right are positive
-            "pad_size": (384, 384),  # pad size, e.g., (H, W)
+            "pad_size": (384, 384),#(4096, 4096),  # pad size, e.g., (H, W)
             
         },
     ],
@@ -77,7 +79,7 @@ ENCODER_CONFIG = {  # input could be image or file
     "aspect_ratio": 1.0,  # oval ratio
 
     "crop_size_source": None,  # 0.03024 / 250um = 120.96, 0.04032 / 250um = 161.28
-    "resize_size_source": (121, 161),
+    "resize_size_source": (160, 160),#(1143, 1143),
     "displace_size_source": None,
     "pad_size_source": (384, 384),
 
@@ -96,8 +98,8 @@ ENCODER_CONFIG = {  # input could be image or file
             "name": "ObjectToLens1",
             # "z": 0.296,
             "z": 0.306,                  # distance (m)
-            "dx": 0.00025,           # spatial resolution (m)
-            "num_size": 384,           # size of each layer
+            "dx": 0.00025,#0.000035,           # spatial resolution (m)
+            "num_size": 384,#4096,           # size of each layer
             "frequency": 0.2004e12,     
             "refractive_index": 1,      # refractive index
             "pad_factor": 1,
@@ -108,8 +110,8 @@ ENCODER_CONFIG = {  # input could be image or file
         {
             "name": "Lens1ToLens2",
             "z": 0.408,                  # distance (m)
-            "dx": 0.00025,           # spatial resolution (m)
-            "num_size": 384,           # size of each layer
+            "dx": 0.00025, #0.000035,           # spatial resolution (m)
+            "num_size": 384, #4096,           # size of each layer
             "frequency": 0.2004e12,     
             "refractive_index": 1,      # refractive index
             "pad_factor": 1,
@@ -144,8 +146,8 @@ ENCODER_CONFIG = {  # input could be image or file
         {
             "name": "Lens2ToSensor",
             "z": 0.102,                  # distance (m)
-            "dx": 0.00025,           # spatial resolution (m)
-            "num_size": 384,           # size of each layer
+            "dx": 0.00025, #0.000035,           # spatial resolution (m)
+            "num_size": 384, #4096,           # size of each layer
             "frequency": 0.2004e12,     
             "refractive_index": 1,      # refractive index
             "pad_factor": 1,
@@ -223,8 +225,8 @@ ENCODER_CONFIG = {  # input could be image or file
         {   # simulation range: dx * num_size
             "name": "Lens1",
             "focal_length": 0.306,
-            "dx": 0.00025,
-            "num_size": 384,
+            "dx": 0.00025, #0.000035,
+            "num_size": 384, #4096,
             "pupil_type": "circular",
             "pupil_radius": 0.0508, # 0.05 # radius usually in inches
             "pupil_width": None,
@@ -238,8 +240,8 @@ ENCODER_CONFIG = {  # input could be image or file
         {
             "name": "Lens2",
             "focal_length": 0.102,
-            "dx": 0.00025,
-            "num_size": 384, 
+            "dx": 0.00025, #0.000035,
+            "num_size": 384, #4096,
             "pupil_type": "circular",
             "pupil_radius": 0.0508, # 0.025 # radius usually in inches
             "pupil_width": None,
@@ -286,16 +288,16 @@ ENCODER_CONFIG = {  # input could be image or file
     #====== SensorLayer ======
     "active_sensor": True, # switch
 
-    "crop_size": (53.3333, 53.3333), #(67.2, 67.2), #(288*2, 384*2),
+    "crop_size": (53.3333, 53.3333),#(288, 288), #(67.2, 67.2), #(288*2, 384*2),
     "sensor_displacement": (0, 0),
 
     "sensor_psf_enabled": False, # switch, PSF (thermal diffusion)
     "sensor_psf_sigma": 1.0,
     "sensor_psf_kernel_size": 9, 
 
-    "use_target_resize": 288,  # force resize to target size after cropping, if None, would use the pitch ratio below
-    "simulation_pitch": 288,  # in um (micrometer)
-    "target_pitch": 53.3333,  # in um (micrometer)
+    "use_target_resize": 160,#288,  # force resize to target size after cropping, if None, would use the pitch ratio below
+    "simulation_pitch": 35,  # in um (micrometer)
+    "target_pitch": 35,  # in um (micrometer)
 
     "bin_size": 1,
     "flip": True,
@@ -311,7 +313,7 @@ ENCODER_CONFIG = {  # input could be image or file
 
 
     #====== Final Process ====== simulate as Brightness and Contrast
-    "gain": 0.1,#0.4,#0.1, 
+    "gain": 1,#0.4,#0.1, 
     "bias": 0/255,#80/255,#80/255, # should between 0 ~ 1, e.g. 0.001, 1/255
     "noise_level": 0,
 }

@@ -185,7 +185,10 @@ def get_dataloaders(dataset_config, per_gpu_batch, num_workers, distributed):
 
     # ================= sampler =================
     train_sampler = DistributedSampler(train, shuffle=True) if distributed else None
-    val_sampler = DistributedSampler(val, shuffle=False) if distributed else None
+    # Validation uses the unwrapped model and reduces totals after all batches.
+    # Stride without padding so each example contributes exactly once.
+    val_sampler = (range(torch.distributed.get_rank(), len(val), torch.distributed.get_world_size())
+                   if distributed else None)
 
     train_loader = DataLoader(
         train,
@@ -193,7 +196,7 @@ def get_dataloaders(dataset_config, per_gpu_batch, num_workers, distributed):
         shuffle=(train_sampler is None),
         sampler=train_sampler,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=torch.cuda.is_available(),
     )
 
     val_loader = DataLoader(
@@ -202,7 +205,7 @@ def get_dataloaders(dataset_config, per_gpu_batch, num_workers, distributed):
         shuffle=False,
         sampler=val_sampler,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=torch.cuda.is_available(),
     )
 
     test_loader = DataLoader(

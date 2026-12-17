@@ -113,6 +113,7 @@ class ONN(nn.Module):
         sensor_psf_enabled = config["sensor_psf_enabled"]
         sensor_psf_sigma = config["sensor_psf_sigma"]
         sensor_psf_kernel_size = config["sensor_psf_kernel_size"]
+        use_target_resize = config.get("use_target_resize", None)
         simulation_pitch = config["simulation_pitch"]
         target_pitch = config["target_pitch"]
         bin_size = config["bin_size"]
@@ -169,6 +170,7 @@ class ONN(nn.Module):
                 "sensor_psf_enabled": sensor_psf_enabled,
                 "sensor_psf_sigma": sensor_psf_sigma,
                 "sensor_psf_kernel_size": sensor_psf_kernel_size,
+                "use_target_resize": use_target_resize,
                 "simulation_pitch": simulation_pitch,
                 "target_pitch": target_pitch,
                 "bin_size": bin_size,
@@ -427,6 +429,7 @@ class ONN(nn.Module):
                     sensor_psf_enabled=sensor_psf_enabled,
                     sensor_psf_sigma=sensor_psf_sigma,
                     sensor_psf_kernel_size=sensor_psf_kernel_size,
+                    use_target_resize=use_target_resize,
                     simulation_pitch=simulation_pitch,
                     target_pitch=target_pitch,
                     bin_size=bin_size,

@@ -1,4 +1,5 @@
-"""Remove a fixed fringe grid by sampling the centre of each grid cell.
+"""
+Remove a fixed fringe grid by sampling the centre of each grid cell.
 
 Edit INPUT_PATH, OUTPUT_DIR, VERTICAL_FRINGES and HORIZONTAL_FRINGES below,
 then run this file. Fringe positions are pixel coordinates: x for vertical

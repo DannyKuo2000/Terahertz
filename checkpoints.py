@@ -1,0 +1,147 @@
+"""Checkpoint formats used by the standard and optical teacher experiments."""
+import time
+from pathlib import Path
+
+from shared_training_utils import capture_rng_state, restore_training_state
+
+import torch
+
+from model.model_factory import teacher_config
+
+
+def _remove_prefix(state_dict, prefix):
+    return {
+        key[len(prefix):] if key.startswith(prefix) else key: value
+        for key, value in state_dict.items()
+    }
+
+
+def load_student_checkpoint(checkpoint, encoder, decoder):
+    """Load both legacy split checkpoints and train261106 full checkpoints."""
+    # `last_model.pth` / `best_model.pth` may be a raw state_dict rather than
+    # a checkpoint dictionary containing model_state_dict.
+    if "model_state_dict" not in checkpoint and "encoder_state_dict" not in checkpoint:
+        if checkpoint and all(torch.is_tensor(value) for value in checkpoint.values()):
+            checkpoint = {"model_state_dict": checkpoint}
+
+    if "encoder_state_dict" in checkpoint:
+        encoder.load_state_dict(_remove_prefix(checkpoint["encoder_state_dict"], "module."), strict=True)
+    elif "model_state_dict" in checkpoint:
+        state = _remove_prefix(checkpoint["model_state_dict"], "module.")
+        encoder_state = {
+            key[len("encoder."):]: value
+            for key, value in state.items()
+            if key.startswith("encoder.")
+        }
+        if not encoder_state:
+            raise KeyError("No encoder.* parameters found in model_state_dict")
+        encoder.load_state_dict(encoder_state, strict=True)
+    else:
+        raise KeyError("Checkpoint has neither encoder_state_dict nor model_state_dict")
+
+    if "student_state_dict" in checkpoint:
+        student_state = checkpoint["student_state_dict"]
+    elif "decoder_state_dict" in checkpoint:
+        student_state = checkpoint["decoder_state_dict"]
+    elif "model_state_dict" in checkpoint:
+        state = _remove_prefix(checkpoint["model_state_dict"], "module.")
+        student_state = {
+            key[len("decoder.student."):]: value
+            for key, value in state.items()
+            if key.startswith("decoder.student.")
+        }
+        if not student_state:
+            raise KeyError("No decoder.student.* parameters found in model_state_dict")
+    else:
+        raise KeyError("Checkpoint has no student/decoder state")
+
+    student_state = _remove_prefix(student_state, "module.")
+    if any(key.startswith("student.") for key in student_state):
+        student_state = {key[len("student."):]: value for key, value in student_state.items()
+                         if key.startswith("student.")}
+    student = getattr(decoder, "student", decoder)
+    student.load_state_dict(student_state, strict=True)
+
+
+def read_checkpoint(path):
+    # Only use trusted local checkpoints. Historic runs can contain NumPy RNG data.
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def load_inference(model, path, cfg):
+    checkpoint = read_checkpoint(path)
+    if cfg.MODEL_CONFIG["training_mode"] == "teacher_student":
+        load_student_checkpoint(checkpoint, model.encoder, model.decoder)
+    else:
+        state = checkpoint.get("model_state_dict", checkpoint)
+        model.load_state_dict(_remove_prefix(state, "module."), strict=True)
+
+
+def initialize_teacher(model, cfg):
+    path = teacher_config(cfg)["teacher_checkpoint_path"]
+    checkpoint = read_checkpoint(path)
+    state = _remove_prefix(checkpoint.get("model_state_dict", checkpoint), "module.")
+    for prefix, module in (("encoder.", model.encoder), ("teacher.", model.decoder.teacher),
+                           ("teacher_output_projection.", model.decoder.teacher_output_projection)):
+        weights = {k[len(prefix):]: v for k, v in state.items() if k.startswith(prefix)}
+        try:
+            module.load_state_dict(weights, strict=True)
+        except RuntimeError as exc:
+            raise ValueError(f"Teacher-only checkpoint {path} does not match {prefix} "
+                             "Check the ONN, teacher depth, width and heads.") from exc
+    print(f"[Teacher] Loaded frozen ONN and teacher from {path}")
+
+
+def fixed_mode(cfg):
+    return (cfg.MODEL_CONFIG["training_mode"] == "teacher_student"
+            and cfg.MODEL_CONFIG.get("fixed_teacher_and_onn", False))
+
+
+def resume(cfg, model, optimizer, scheduler):
+    settings = cfg.TRAINING_CONFIG
+    path = settings["resume_checkpoint_path"]
+    checkpoint = read_checkpoint(path)
+    if "model_state_dict" not in checkpoint:
+        raise ValueError("Resume requires a full checkpoint, e.g. last_checkpoint.pth")
+    if checkpoint.get("fixed_teacher_and_onn", False) != fixed_mode(cfg):
+        raise ValueError("Cannot resume across frozen/joint modes. For stage 2 use teacher_checkpoint_path.")
+    previous = checkpoint.get("model_config", {})
+    for key in ("training_mode", "model_name"):
+        if key in previous and previous[key].lower() != cfg.MODEL_CONFIG[key].lower():
+            raise ValueError(f"Checkpoint {key} does not match the selected experiment")
+    checkpoint["model_state_dict"] = _remove_prefix(checkpoint["model_state_dict"], "module.")
+    reset = settings.get("reset_scheduler_on_resume", False)
+    progress = restore_training_state(checkpoint, model, optimizer, None if reset else scheduler)
+    override = settings.get("resume_learning_rate")
+    for group in optimizer.param_groups:
+        if override is not None:
+            group["lr"] = float(override)
+        if reset:
+            group["initial_lr"] = group["lr"]
+    print(f"[Resume] {path} | epoch={progress[0]} | step={progress[1]}")
+    return progress
+
+
+def save_epoch(cfg, model, optimizer, scheduler, epoch, step, val_loss, best_loss, improved):
+    settings = cfg.TRAINING_CONFIG
+    root = Path(settings["checkpoints_weights_save_dir"])
+    root.mkdir(parents=True, exist_ok=True)
+    weights = model.state_dict()
+    checkpoint = dict(model_state_dict=weights, optimizer_state_dict=optimizer.state_dict(),
+                      rng_state=capture_rng_state(), model_config=cfg.MODEL_CONFIG,
+                      fixed_teacher_and_onn=fixed_mode(cfg), epoch=epoch, global_step=step,
+                      val_loss=val_loss, best_loss=best_loss)
+    if scheduler is not None:
+        checkpoint["scheduler_state_dict"] = scheduler.state_dict()
+    if improved:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        filename = f"epoch{epoch+1}_loss{val_loss:.4f}_{stamp}.pth"
+        for folder, data in (("weights", weights), ("checkpoints", checkpoint)):
+            (root / folder).mkdir(exist_ok=True)
+            torch.save(data, root / folder / filename)
+    for tag in (("best", "last") if improved else ("last",)):
+        torch.save(weights, root / settings.get(f"{tag}_model_name", f"{tag}_model.pth"))
+        torch.save(checkpoint, root / settings.get(f"{tag}_checkpoint_name", f"{tag}_checkpoint.pth"))

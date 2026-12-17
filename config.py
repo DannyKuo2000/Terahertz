@@ -1,3 +1,20 @@
+from experiment import run_name, run_paths
+
+# 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
+MODEL_CONFIG = {
+    "model_name": "Restormer",        # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
+    "training_mode": "standard",       # standard | teacher_only | teacher_student
+    "fixed_teacher_and_onn": False,    # teacher_student 第二階段才開啟
+    "experiment_name": "ONN8LBlock_compare_v1",  # 同模型重跑新實驗請改版本
+}
+TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
+
+# 各 baseline 的灰階 decoder 約 46 萬個可訓練參數。
+NAFNET_CONFIG = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_blk_nums=[1, 2, 1, 1])
+SWINIR_CONFIG = dict(img_size=104, window_size=8, embed_dim=64, depths=[2] * 4, num_heads=[4] * 4, mlp_ratio=2)
+MPRNET_CONFIG = dict(n_feat=20, scale_unetfeats=4, scale_orsnetfeats=8, num_cab=2)
+FFTFORMER_CONFIG = dict(dim=12, num_blocks=[2, 2, 3], num_refinement_blocks=4)
+
 # --------------------------------------------------
 # Real Dataset Configuration
 # --------------------------------------------------
@@ -25,6 +42,7 @@ DATASET_CONFIG = {
     "test_ratio": None ,    #! Currently unused; use test_root for an independent Custom test set
     "resize": 100, # resize shortest side to 128. e.g. 267 or None
     "center_crop": None, #(400, 400), # e.g. (400, 400) or None
+    #! [未接上] dataset.py 未讀取此區塊；下列 rotation/affine 開關與參數目前不生效。
     "augmentation": {
         "use_random_rotation": False,
         "rotation_degrees": 0,
@@ -158,7 +176,6 @@ ENCODER_CONFIG = {
     ],
     
     #====== MaterialLayer ======
-    "num_layers": 0,  # Number of material layers
     "material_configs": [
         {
             "name": "Material1",
@@ -263,9 +280,10 @@ ENCODER_CONFIG = {
 
 
     #====== Final Process ====== simulate as Brightness and Contrast
+    #! [實際行為] ONN.forward 在每一個 layer 後套用 gain/bias，並非只套用最終輸出。
     "gain": 1, 
     "bias": 0/255, # should between 0 ~ 1, e.g. 0.001, 1/255
-    "noise_level": 0,
+    "noise_level": 0,  #! [未接上] ONN 只儲存此值，forward 未使用；SensorNoiseLayer 另用 noise_std。
 }
 
 
@@ -301,7 +319,6 @@ ENCODER_CONFIG["OPTICAL_CHAIN"] = OPTICAL_CHAIN  #! Make the declarative chain a
 # --------------------------------------------------
 # Restormer Configuration
 # --------------------------------------------------
-#! Important: need to change the right Restormer model in train.py and test.py
 RESTORMER_CONFIG = {
     # alignment and downsampling padding
     "padding_factor": 8,
@@ -336,18 +353,17 @@ RESTORMER_CONFIG = {
 # --------------------------------------------------
 # Autoencoder Configuration
 # --------------------------------------------------
+# standard 模式的 Autoencoder 開關
 AUTOENCODER_CONFIG = {
     "use_encoder": True, # switch
     "use_decoder": True, # switch
-    "return_phases": True, # switch，for calculation of Phase local contrast loss
+    "return_phases": True, # 控制回傳 (output, phase_list) 的格式；不會自行啟用 phase loss。
 }
 
-#! [TEACHER-STUDENT-261106] Begin: Integrated teacher/student configuration
-RESTORMER_261106_CONFIG = dict(RESTORMER_CONFIG)
-RESTORMER_261106_CONFIG.update({
-    # Stage 2: load a teacher-only checkpoint and freeze ONN + teacher.
-    "fixed_teacher_and_onn": False,
-    "teacher_checkpoint_path": "checkpoints_weights/TeacherOnly_v1/best_model.pth",  # Server path to teacher-only best_model.pth or full checkpoint.
+# teacher_only 和 teacher_student 共用 Teacher 的架構與光場輸入設定。
+TEACHER_RUN = run_name(dict(MODEL_CONFIG, model_name="Restormer", training_mode="teacher_only"))
+TEACHER_CONFIG = {
+    "teacher_checkpoint_path": f"./checkpoints_weights/{TEACHER_RUN}/best_model.pth",
     "teacher_use_energy": True,  # False: [amplitude, sin(phase), cos(phase)], True:  [energy=amplitude**2, sin(phase), cos(phase)]
     "teacher_dim": 16,  #! dim in each layer: teacher_dim, teacher_dim*2, teacher_dim*4, teacher_dim*8
     # Attention heads for teacher at levels 1/2/3/latent.
@@ -356,20 +372,19 @@ RESTORMER_261106_CONFIG.update({
     "teacher_num_blocks": [1, 1, 1, 1],
     "teacher_num_refinement_blocks": 1,
     "teacher_loss_weight": 1.0,
-    "distillation_loss_weight": 0.0,
-    "feature_distillation_weight": 0.05,
-})
-#! [TEACHER-STUDENT-261106] End: Integrated teacher/student configuration
+    "distillation_loss_weight": 0.0,       # 跨架構 Student 須設為正數
+    "feature_distillation_weight": 0.05,   # 8 個 Restormer 階段，跨架構須設為 0
+}
+# 保留給 261106 分析程式。
+RESTORMER_261106_CONFIG = {**RESTORMER_CONFIG, **TEACHER_CONFIG, "fixed_teacher_and_onn": MODEL_CONFIG["fixed_teacher_and_onn"]}
 
 # --------------------------------------------------
 # Training Configuration
 # --------------------------------------------------
 TRAINING_CONFIG = {    
     # ====== Save path & model setting ======
-    "checkpoints_weights_save_dir": "./checkpoints_weights/Restormer_ONN8LBlock_TS_v5",  #! check before training. e.g. ./checkpoints_weights/{run_file_name}
-    "writer_save_path": "runs/Restormer_ONN8LBlock_TS_v5",  #! check before training. TensorBoard save path, e.g. runs/{run_file_name}
+    **TRAIN_PATHS,  # 權重、TensorBoard、CSV 和續訓路徑
     "csv_log_enabled": True,  # Enable CSV logging for per-epoch metrics  #! close to improve training speed
-    "csv_log_path": "./checkpoints_weights/Restormer_ONN8LBlock_TS_v5/training_log.csv",  #! check before trainging. CSV log file path
     "best_model_name": "best_model.pth",  # Filename for the best model weights
     "last_model_name": "last_model.pth",  # Filename for the latest model weights
     "best_checkpoint_name": "best_checkpoint.pth",  # Filename for the best full checkpoint
@@ -385,23 +400,17 @@ TRAINING_CONFIG = {
 
     # ====== Resume training ======
     "resume_training": False,  #! switch, if want to start trainging from checkpoint
-    "resume_checkpoint_path": "./checkpoints_weights/Restormer_ONN8LBlock_TS_v5/checkpoints/epoch460_loss0.0034_20261115_020058.pth",  #! full checkpoint
-    
-    "reset_scheduler_on_resume": True,  #! restart scheduler from resume_learning_rate
-    "resume_learning_rate": 1e-7,  # override checkpoint LR after loading
-    "tensorboard_purge_step": 461,  # checkpoint epoch367 resumes at epoch368
-    
-    # ====== Experiments hyperparameters ======
-    # === Debug ===
-    "enable_profiling": False,  # extra info: para number, runtime  #! This would consume a lot of computation
-    "profile_steps": 0,  # how many iteration to print out extra info
+    # "resume_checkpoint_path": "...",  # 預設使用此實驗的 last_checkpoint.pth
+    "reset_scheduler_on_resume": False,
+    "resume_learning_rate": None,  # 保留 checkpoint 的 LR，填數字可覆寫
+    "tensorboard_purge_step": None,
 
     # === Parallel ===
     "distributed": False,  #!
+    "ddp_store_path": None,  # 預設 torchrun。Windows 可填所有 rank 共用的全新暫存檔路徑。
     "num_workers": 0,  # using 0 in single GPU
     
     # === Memory and Time Optimization ===
-    "use_amp": False,  #! Automatic Mixed Precision (AMP): for reduction calculation cost and memory. This may cause training error in optical simulation
     "grad_accum_steps": 1,  # number of mini batches  #!
     
     # === Training hyperparameters ===
@@ -430,18 +439,9 @@ TRAINING_CONFIG = {
         "eta_min": 1e-8,  # original eta_min: 1e-6,
     },
 
-    # ====== Phase Local Contrast loss =======
-    "return_phases": False,  # add Phase local contrast loss. Switch
-    "plc_loss_weight": 1e-4,  # loss weight of phase local contrast loss
-    "plc_sigma": 100,  # std
-    "use_weight": True,
-    "loss_mode": "margin",  # "margin": Margin-based Gradient Loss, "mean"
-    #"margin":  # for margin mode only
-
-    #! Small input translation robustness training
+    # standard 模式的 latent 平移訓練
     "use_shift_consistency": False,  #! Switch
     "shift_consistency_max_pixels": 5,
-    "shift_consistency_target": "shifted_ground_truth",  #! don't change
 }
 
 # --------------------------------------------------
@@ -450,6 +450,7 @@ TRAINING_CONFIG = {
 TESTING_CONFIG = {    
     # === Parallel ===
     "distributed": False,
+    "ddp_store_path": None,
     "num_workers": 0,  # using 0 in single GPU
     "batch_size": 128,
 
@@ -459,7 +460,7 @@ TESTING_CONFIG = {
     "binary_threshold": 0.5,
 
     # # load config
-    "weight_save_dir": './checkpoints_weights/Restormer_ONN8LBlock_TS_v5',  #! check before testing. e.g.: ./checkpoints_weights/{run_name}/weights
+    **TEST_PATHS,  # 權重讀取與測試結果資料夾
     "weight_save_name": 'best_model.pth',
 
     # Model input shift test: (vertical, horizontal), in pixels.
@@ -467,8 +468,6 @@ TESTING_CONFIG = {
     "input_shift": (0, 0),  #! translate the ONN input image
 
     # save config
-    "results_save_dir": './results/Restormer_ONN8LBlock_TS_v5',  #! check before testing.
-    # "results_save_dir": './results/Restormer_ONN8LBlock_TS_v5_analysis',  #! check before testing.
     "results_save_name_suffix": '_metrics.json',
     "save_first_n_reconstructions": 10,
     "save_frequency_domain_panels": True,  # save frequency domain comparison

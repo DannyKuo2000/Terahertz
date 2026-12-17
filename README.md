@@ -1,3 +1,10 @@
+# THz reconstruction
+
+Choose the decoder and training mode in [config.py](config.py) under `MODEL_CONFIG`.
+Run `python train.py --dry-run` to check gradients without saving weights.
+Use `python train.py` for training and `python test.py` for evaluation.
+See the [experiment guide](model/baselines/README.md) for baselines, teacher training, distillation and checkpoint compatibility.
+
 # Introduction:
 This project is a ONN-based autoencoder model implementation. Optical Neural Network (ONN) is a kind of physical neural network computing with physical light. It is composed with multi-layers of diffraction layers, which would create different optical path difference in each physical neuron. And combining with diffraction, ONN could act as electronic nerual network (ENN) but with less parameters and presentations. 
 
@@ -14,31 +21,25 @@ This project is a ONN-based autoencoder model implementation. Optical Neural Net
     - Size: 61 x 61 x 65 mm/2.4 x 2.4 x 2.6 in
     - Frequency: 50 Hz
 
+## Project structure
 
-
-# Project structure: (maybe delete later)
 ```plaintext
 Terahertz/
-├── model/          # 模型相關的程式碼
-│   ├── init.py
-│   ├── model.py    # 定義神經網路結構
-│   (Not implemented)
-│   ├── (loss.py)     # 定義損失函數
-│   ├── (utils.py)    # 其他輔助函數
-│
-├── train.py        # 訓練程式
-├── test.py         # 測試/驗證程式
-├── data/        # 數據處理相關
-│   ├── dataloader.py
-│   ├── preprocess.py
-├── runs/           # 儲存train.py訓練完的Tensorboard可視化結果
-├── checkpoints/    # 儲存train.py訓練完的weights
-├── results/        # 儲存test.py測試完的results
-(Not implemented)
-├── configs/        # 超參數和設定檔
-│   ├── config.yaml
-├── scripts/        # 可能的執行腳本
-│   ├── run_training.sh
-│   ├── evaluate.sh
-├── logs/           # 訓練時的log文件
+├── config.py                  # Active model, training, evaluation and paths
+├── config_lists/              # Archived experiment settings
+├── experiment.py              # Config loading and run names
+├── model/
+│   ├── model_factory.py       # Mode-specific models for training and inference
+│   ├── opticalSimulation.py   # Optical encoder
+│   └── baselines/             # NAFNet, SwinIR, MPRNet and FFTformer
+├── loss.py                    # Reconstruction and distillation objectives
+├── dataset.py                 # Dataset loading and splits
+├── train.py                   # Shared training loop
+├── test.py                    # Evaluation entry point
+├── testing_analysis.py        # Reconstruction metrics and visualizations
+├── checkpoints.py             # Loading, resuming and saving experiments
+├── checkpoints_weights/       # Per-run weights, checkpoints, config and CSV
+├── runs/                      # TensorBoard logs
+├── results/                   # Test outputs
+└── tests/                     # Regression tests
 ```
