@@ -1,12 +1,24 @@
+'''
+| Training Details | Restormer | NAFNet | SwinIR | MPRNet | FFTformer |
+|---|---|---|---|---|---|
+| Optimizer | AdamW | Adam | Adam | Adam | Adam |
+| Initial LR | 3e-4 | 1e-3 | 2e-4 | 2e-4 | 1e-3 |
+| Minimum LR | 1e-6 | 1e-6 | 1.25e-5 | 1e-6 | 1e-7 |
+| Scheduler | Cosine | Cosine | MultiStep | Cosine | Cosine |
+| Batch size | 64 → 8 | 64 | 8 | 16 | 16 |
+| Iterations | 300K | 400K | 1,600K | 400K | 600K |
+| Patch size | 128 → 384 | 256 | 128 | 256 | 256 |
+| Progressive learning | ✅ | ❌ | ❌ | ❌ | ❌ |
+'''
 from experiment import run_name, run_paths
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
-    "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
-    "training_mode": "teacher_student",  # standard | teacher_only | teacher_student
+    "model_name": "MPRNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
+    "training_mode": "standard",  # standard | teacher_only | teacher_student
     "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # teacher_student 第二階段才開啟
-    "experiment_name": "ONN8LBlock_compare_v1",  # 同模型重跑新實驗請改版本
+    "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
 }
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
 
@@ -422,8 +434,12 @@ TRAINING_CONFIG = {
     # "max_iterations": 700_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
     "max_iterations": 1_500_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
 
-    # loss
+    # Loss 可選 "L1" 或 "MSE"。standard 使用 loss，舊設定缺少下列欄位時也沿用 loss。
     "loss": "L1",
+    "student_loss": "MSE",              # Student 對 GT，也是 teacher_student 的驗證 loss
+    "teacher_loss": "MSE",              # Teacher 對 GT，含 teacher_only。凍結時不計算
+    "feature_distillation_loss": "L1",  # 各階段對齊後的特徵
+    "output_distillation_loss": "L1",   # Student 對 Teacher 輸出。權重仍在 TEACHER_CONFIG
 
     # Optimizer
     "optimizer": "AdamW",

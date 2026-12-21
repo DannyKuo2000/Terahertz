@@ -86,6 +86,20 @@ MODEL_CONFIG = {
 - 兩階段訓練先用 `teacher_only` 訓練。保留相同的 `experiment_name`、ONN、Teacher 結構與光場設定，改成 `teacher_student` 並設 `fixed_teacher_and_onn=True`。第一次進入第二階段請維持 `resume_training=False`，程式會載入同組 Teacher-only 的最佳權重。也可用 `teacher_checkpoint_path` 指定其他相容的權重。
 - 從同一階段中斷處繼續時設 `TRAINING_CONFIG["resume_training"]=True`。預設從該實驗的 `last_checkpoint.pth` 恢復權重、optimizer、scheduler、epoch、更新次數和 RNG。保留原學習率時使用 `resume_learning_rate=None` 和 `reset_scheduler_on_resume=False`。
 
+### 分開設定重建與蒸餾 loss
+
+在 `TRAINING_CONFIG` 內選擇 `"L1"` 或 `"MSE"`。舊設定檔缺少某個欄位時，該項沿用 `loss`。訓練啟動時可從 `[Loss]` 確認實際讀到的值。
+
+| 欄位 | 新版預設 | 用途 |
+|---|---|---|
+| `loss` | L1 | 一般重建與舊版預設 |
+| `student_loss` | MSE | Student 對真值，亦用於 teacher_student 的驗證及最佳權重選擇 |
+| `teacher_loss` | MSE | Teacher 對真值，亦用於 teacher_only。凍結時略過此項 |
+| `feature_distillation_loss` | L1 | 對齊後的特徵，各階段取平均 |
+| `output_distillation_loss` | L1 | Student 對已停止梯度的 Teacher 輸出 |
+
+權重仍由 `TEACHER_CONFIG` 控制。例如 `distillation_loss_weight=0.0` 時，輸出蒸餾不影響更新。驗證的 PSNR 一律由重建影像的 MSE 換算。比較不同 loss 建議改用新的 `experiment_name`，並將 `resume_training` 設為 `False`。
+
 ### 存檔和舊實驗
 
 實驗資料夾名稱依序包含架構、訓練模式及實驗名稱。NAFNet Teacher 的蒸餾實驗會加上 `_NAFNetTeacher`，例如 `NAFNet_teacher_student_NAFNetTeacher_ONN_v1`。凍結版會加上 `_fixed`。相同名稱會沿用資料夾並更新同名權重，若要保留另一輪實驗請更改 `experiment_name`。

@@ -7,6 +7,7 @@ from shared_training_utils import capture_rng_state, restore_training_state
 import torch
 
 from experiment import teacher_model_name
+from loss import loss_names
 from model.model_factory import teacher_config
 
 
@@ -122,6 +123,12 @@ def resume(cfg, model, optimizer, scheduler):
     checkpoint["model_state_dict"] = _remove_prefix(checkpoint["model_state_dict"], "module.")
     reset = settings.get("reset_scheduler_on_resume", False)
     progress = restore_training_state(checkpoint, model, optimizer, None if reset else scheduler)
+    previous_losses = checkpoint.get("loss_config")
+    if previous_losses:
+        key = {"teacher_student": "student_loss", "teacher_only": "teacher_loss"}.get(mode, "loss")
+        if previous_losses[key] != loss_names(cfg)[key]:
+            print("[Resume] Validation loss changed. Starting a new best-loss comparison.")
+            progress = (*progress[:2], float("inf"))
     override = settings.get("resume_learning_rate")
     for group in optimizer.param_groups:
         if override is not None:
@@ -138,7 +145,7 @@ def save_epoch(cfg, model, optimizer, scheduler, epoch, step, val_loss, best_los
     root.mkdir(parents=True, exist_ok=True)
     weights = model.state_dict()
     checkpoint = dict(model_state_dict=weights, optimizer_state_dict=optimizer.state_dict(),
-                      rng_state=capture_rng_state(), model_config=cfg.MODEL_CONFIG,
+                      rng_state=capture_rng_state(), model_config=cfg.MODEL_CONFIG, loss_config=loss_names(cfg),
                       fixed_teacher_and_onn=fixed_mode(cfg), epoch=epoch, global_step=step,
                       val_loss=val_loss, best_loss=best_loss)
     if scheduler is not None:

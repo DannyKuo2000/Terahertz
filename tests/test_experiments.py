@@ -7,7 +7,7 @@ import torch
 
 from checkpoints import initialize_teacher, load_inference, resume, save_epoch
 from experiment import load_config, run_name, run_paths, save_config
-from loss import build_criterion, compute_loss
+from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model
 from train import build_scheduler
 
@@ -18,6 +18,8 @@ class ExperimentTests(unittest.TestCase):
         self.cfg.MODEL_CONFIG.update(model_name="Restormer", teacher_model_name="auto", training_mode="standard",
                                      fixed_teacher_and_onn=False)
         self.cfg.TRAINING_CONFIG.update(use_shift_consistency=False, resume_training=False)
+        self.cfg.TRAINING_CONFIG.update(loss="L1", student_loss="MSE", teacher_loss="MSE",
+                                        feature_distillation_loss="L1", output_distillation_loss="L1")
         self.cfg.TEACHER_CONFIG.update(feature_distillation_weight=0.05, distillation_loss_weight=0.0)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -100,6 +102,9 @@ class ExperimentTests(unittest.TestCase):
         restored = self.model()
         self.assertEqual(resume(cfg, restored, optimizer, scheduler), (1, 1, 0.2))
         if stage_count == 9:
+            cfg.TRAINING_CONFIG["student_loss"] = "L1"
+            self.assertEqual(resume(cfg, restored, optimizer, scheduler), (1, 1, float("inf")))
+            cfg.TRAINING_CONFIG["student_loss"] = "MSE"
             cfg.MODEL_CONFIG["teacher_model_name"] = "Restormer"
             with self.assertRaisesRegex(ValueError, "teacher_model_name"):
                 resume(cfg, restored, optimizer, scheduler)
@@ -127,10 +132,10 @@ class ExperimentTests(unittest.TestCase):
                                       "encoder_level4", "middle_blks", "decoder_level4",
                                       "decoder_level3", "decoder_level2", "decoder_level1"])
         criterion = build_criterion(cfg)
-        feature_loss = sum(criterion(s, t) for s, t in pairs.values()) / len(pairs)
+        feature_loss = sum((s - t).abs().mean() for s, t in pairs.values()) / len(pairs)
         loss = compute_loss(outputs, self.images, criterion, cfg)
-        torch.testing.assert_close(loss, criterion(outputs["output"], self.images)
-                                   + criterion(outputs["teacher"], self.images) + 0.05 * feature_loss)
+        torch.testing.assert_close(loss, (outputs["output"] - self.images).square().mean()
+                                   + (outputs["teacher"] - self.images).square().mean() + 0.05 * feature_loss)
         feature_loss.backward(retain_graph=True)
         self.assertIsNone(decoder.teacher.backbone.intro.weight.grad)
         self.assertGreater(decoder.student.backbone.intro.weight.grad.abs().sum().item(), 0)
@@ -146,6 +151,47 @@ class ExperimentTests(unittest.TestCase):
         self.cfg.TEACHER_CONFIG.update(teacher_nafnet=dict(enc_blk_nums=[1, 1], dec_blk_nums=[1, 1]))
         with self.assertRaisesRegex(ValueError, "same number"):
             self.model()
+
+    def test_independent_distillation_losses(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(training_mode="teacher_student")
+        cfg.TEACHER_CONFIG.update(teacher_loss_weight=2, feature_distillation_weight=3,
+                                  distillation_loss_weight=4)
+        student = torch.tensor([2.], requires_grad=True)
+        teacher = torch.tensor([5.], requires_grad=True)
+        target = torch.zeros_like(student)
+        outputs = dict(output=student, teacher=teacher, features={"stage": (student, torch.tensor([6.]))})
+        # Absolute errors for student, teacher, feature, output are 2, 5, 4, 3.
+        for key, delta in [("student_loss", 2), ("teacher_loss", 40),
+                           ("feature_distillation_loss", 36), ("output_distillation_loss", 24)]:
+            with self.subTest(key=key):
+                for name in loss_names(cfg):
+                    cfg.TRAINING_CONFIG[name] = "MSE" if name == key else "L1"
+                criterion = build_criterion(cfg)
+                self.assertEqual(criterion(student, target).item(), 4 if key == "student_loss" else 2)
+                self.assertEqual(compute_loss(outputs, target, criterion, cfg).item(), 36 + delta)
+        cfg.MODEL_CONFIG["fixed_teacher_and_onn"] = True
+        loss = compute_loss(outputs, target, criterion, cfg)
+        self.assertEqual(loss.item(), 50)
+        loss.backward()
+        self.assertIsNone(teacher.grad)
+        self.assertIsNotNone(student.grad)
+
+    def test_legacy_and_single_model_losses(self):
+        cfg = self.cfg
+        self.assertIsInstance(build_criterion(cfg), torch.nn.L1Loss)
+        cfg.MODEL_CONFIG.update(training_mode="teacher_only")
+        self.assertIsInstance(build_criterion(cfg), torch.nn.MSELoss)
+        cfg.MODEL_CONFIG.update(training_mode="teacher_student")
+        cfg.TRAINING_CONFIG["feature_distillation_loss"] = "invalid"
+        with self.assertRaisesRegex(ValueError, "feature_distillation_loss"):
+            build_criterion(cfg)
+        for name in ("student_loss", "teacher_loss", "feature_distillation_loss", "output_distillation_loss"):
+            cfg.TRAINING_CONFIG.pop(name)
+        self.assertEqual(set(loss_names(cfg).values()), {"L1"})
+        cfg.TRAINING_CONFIG.update(loss="MSE", teacher_loss="L1")
+        self.assertEqual(loss_names(cfg), dict(student_loss="MSE", teacher_loss="L1",
+                                               feature_distillation_loss="MSE", output_distillation_loss="MSE"))
 
     def test_explicit_nafnet_teacher_with_restormer_student(self):
         cfg = self.cfg

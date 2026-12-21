@@ -12,7 +12,7 @@ from tqdm import tqdm
 from checkpoints import fixed_mode, initialize_teacher, resume, save_epoch
 from dataset import get_dataloaders
 from experiment import parse_config, save_config, teacher_model_name
-from loss import build_criterion, compute_loss
+from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model, teacher_config
 from shared_training_utils import init_distributed, log_epoch, psnr
 
@@ -129,6 +129,8 @@ def run(cfg, device):
     if rank == 0:
         print(f"[Experiment] {cfg.source} | {cfg.MODEL_CONFIG}")
         print(f"[Output] {settings['checkpoints_weights_save_dir']}")
+        print("[Loss]", " ".join(f"{key}={name}" for key, name in loss_names(cfg).items()))
+    criterion = build_criterion(cfg)
     core = build_model(cfg).to(device)
     if rank == 0 and cfg.MODEL_CONFIG["training_mode"] == "teacher_student":
         weights = teacher_config(cfg)
@@ -146,7 +148,6 @@ def run(cfg, device):
             total = sum(p.numel() for p in module.parameters())
             trainable = sum(p.numel() for p in module.parameters() if p.requires_grad)
             print(f"[Params] {name}: {total:,} total, {trainable:,} trainable")
-    criterion = build_criterion(cfg)
     if settings["optimizer"] != "AdamW":
         raise ValueError(f"Unsupported optimizer: {settings['optimizer']}")
     optimizer = torch.optim.AdamW((p for p in core.parameters() if p.requires_grad),
