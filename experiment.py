@@ -5,11 +5,29 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
+def teacher_model_name(options):
+    # Archived configs without this option always used a Restormer teacher.
+    name = options.get("teacher_model_name", "Restormer").lower()
+    if name == "auto":
+        name = "nafnet" if options["model_name"].lower() == "nafnet" else "restormer"
+    names = {"restormer": "Restormer", "nafnet": "NAFNet"}
+    if name not in names:
+        raise ValueError("teacher_model_name must be auto, Restormer or NAFNet")
+    return names[name]
+
+
 def run_name(options):
     mode = options["training_mode"]
-    if mode == "teacher_student" and options.get("fixed_teacher_and_onn"):
-        mode += "_fixed"
-    return f"{options['model_name']}_{mode}_{options['experiment_name']}"
+    name = options["model_name"]
+    if mode == "teacher_only":
+        name = teacher_model_name(options)
+    elif mode == "teacher_student":
+        teacher = teacher_model_name(options)
+        if teacher != "Restormer":  # Keep existing Restormer teacher paths.
+            mode += f"_{teacher}Teacher"
+        if options.get("fixed_teacher_and_onn"):
+            mode += "_fixed"
+    return f"{name}_{mode}_{options['experiment_name']}"
 
 
 def run_paths(options):

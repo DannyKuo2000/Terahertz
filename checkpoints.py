@@ -6,6 +6,7 @@ from shared_training_utils import capture_rng_state, restore_training_state
 
 import torch
 
+from experiment import teacher_model_name
 from model.model_factory import teacher_config
 
 
@@ -91,7 +92,7 @@ def initialize_teacher(model, cfg):
             module.load_state_dict(weights, strict=True)
         except RuntimeError as exc:
             raise ValueError(f"Teacher-only checkpoint {path} does not match {prefix} "
-                             "Check the ONN, teacher depth, width and heads.") from exc
+                             "Check the ONN, teacher_model_name and teacher architecture settings.") from exc
     print(f"[Teacher] Loaded frozen ONN and teacher from {path}")
 
 
@@ -109,9 +110,15 @@ def resume(cfg, model, optimizer, scheduler):
     if checkpoint.get("fixed_teacher_and_onn", False) != fixed_mode(cfg):
         raise ValueError("Cannot resume across frozen/joint modes. For stage 2 use teacher_checkpoint_path.")
     previous = checkpoint.get("model_config", {})
+    mode = cfg.MODEL_CONFIG["training_mode"]
     for key in ("training_mode", "model_name"):
+        if key == "model_name" and mode == "teacher_only":
+            continue  # The student setting has no effect on this checkpoint.
         if key in previous and previous[key].lower() != cfg.MODEL_CONFIG[key].lower():
             raise ValueError(f"Checkpoint {key} does not match the selected experiment")
+    if previous and mode in ("teacher_student", "teacher_only"):
+        if teacher_model_name(previous) != teacher_model_name(cfg.MODEL_CONFIG):
+            raise ValueError("Checkpoint teacher_model_name does not match the selected experiment")
     checkpoint["model_state_dict"] = _remove_prefix(checkpoint["model_state_dict"], "module.")
     reset = settings.get("reset_scheduler_on_resume", False)
     progress = restore_training_state(checkpoint, model, optimizer, None if reset else scheduler)

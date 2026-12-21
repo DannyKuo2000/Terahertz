@@ -58,22 +58,37 @@ python test.py
 | training_mode | model_name | fixed_teacher_and_onn | 訓練與測試 |
 | --- | --- | --- | --- |
 | `standard` | Restormer、NAFNet、SwinIR、MPRNet、FFTformer | False | 一般 ONN 與單一 decoder，可開啟 latent 平移訓練 |
-| `teacher_only` | Restormer | False | 以三通道光場訓練 ONN 和 Teacher，測試 Teacher |
-| `teacher_student` | Restormer | False | 聯合訓練 ONN、Student、Teacher 和特徵投影層，測試 Student |
-| `teacher_student` | Restormer | True | 讀取 Teacher-only 權重並凍結 ONN 與 Teacher，更新 Student 和特徵投影層 |
-| `teacher_student` | 其他四種 Student | 皆可 | Restormer Teacher 搭配輸出蒸餾，需調整下方兩個權重 |
+| `teacher_only` | Restormer、NAFNet | False | 以三通道光場訓練 ONN 和 Teacher，測試 Teacher |
+| `teacher_student` | Restormer、NAFNet | False | 同架構時可聯合訓練 ONN、Student、Teacher 和特徵投影層，測試 Student |
+| `teacher_student` | Restormer、NAFNet | True | 讀取 Teacher-only 權重並凍結 ONN 與 Teacher，更新 Student 和特徵投影層 |
+| `teacher_student` | 任一跨架構配對 | 皆可 | Restormer 或 NAFNet Teacher 搭配輸出蒸餾，需調整下方兩個權重 |
 
 ### Teacher 設定與兩階段訓練
 
+在 `MODEL_CONFIG` 設定 `teacher_model_name`。選 `"auto"` 時，`model_name="NAFNet"` 會使用 NAFNet Teacher，其餘模型使用 Restormer Teacher。也能直接指定 `"Restormer"` 或 `"NAFNet"`。舊設定檔缺少此欄位時沿用 Restormer Teacher。
+
+```python
+MODEL_CONFIG = {
+    "model_name": "NAFNet",
+    "teacher_model_name": "auto",
+    "training_mode": "teacher_student",
+    "fixed_teacher_and_onn": False,
+    "experiment_name": "ONN_v1",
+}
+```
+
+用 `TEACHER_CONFIG` 的 `feature_distillation_weight=0.05` 和 `distillation_loss_weight=0.0` 啟用特徵蒸餾。執行 `python train.py --dry-run` 時，預設 NAFNet 應顯示 `teacher=NAFNet student=NAFNet feature_pairs=9`。若沿用舊版設定檔，請將 `TEACHER_RUN` 改成 `run_name(dict(MODEL_CONFIG, training_mode="teacher_only"))`，讓凍結模式找到相符的 Teacher。
+
 - `TEACHER_CONFIG` 控制 Teacher 寬度、各階段深度、head 數、輸入與三項 loss 權重。`teacher_use_energy=True` 使用強度，False 使用振幅，另外兩個通道固定為相位的正弦與餘弦。
-- 兩個 Restormer 的 block 數可以不同。特徵蒸餾比對 encoder 1–3、latent、decoder 3–1 及 refinement 共八個階段。先對 Teacher 特徵做 detach，再經可訓練的 1×1 卷積對齊通道，必要時用雙線性插值對齊尺寸。各階段的 loss 取平均。
+- NAFNet Teacher 預設沿用 `NAFNET_CONFIG` 的寬度與深度，權重與 Student 分開。可在 `TEACHER_CONFIG` 加入 `"teacher_nafnet": {"width": 16}` 只改 Teacher 寬度。預設比對 encoder 1–4、middle_blks、decoder 4–1 共九組。雙方的下採樣階段數須相同，每階段的 block 數可不同。
+- Restormer 比對 encoder 1–3、latent、decoder 3–1 及 refinement 共八個階段。兩種架構都先對 Teacher 特徵做 detach，再經可訓練的 1×1 卷積對齊通道，必要時用雙線性插值對齊尺寸。各階段的 loss 取平均。
 - 跨架構 Student 只支援最終影像蒸餾。請在 `TEACHER_CONFIG` 設定 `feature_distillation_weight=0.0` 與正的 `distillation_loss_weight`，例如 `0.05`。保留預設值時會明確報錯，防止誤用不同架構的中間特徵。
 - 兩階段訓練先用 `teacher_only` 訓練。保留相同的 `experiment_name`、ONN、Teacher 結構與光場設定，改成 `teacher_student` 並設 `fixed_teacher_and_onn=True`。第一次進入第二階段請維持 `resume_training=False`，程式會載入同組 Teacher-only 的最佳權重。也可用 `teacher_checkpoint_path` 指定其他相容的權重。
 - 從同一階段中斷處繼續時設 `TRAINING_CONFIG["resume_training"]=True`。預設從該實驗的 `last_checkpoint.pth` 恢復權重、optimizer、scheduler、epoch、更新次數和 RNG。保留原學習率時使用 `resume_learning_rate=None` 和 `reset_scheduler_on_resume=False`。
 
 ### 存檔和舊實驗
 
-實驗資料夾名稱依序包含架構、訓練模式及實驗名稱。凍結版會加上 `_fixed`。範例會建立 `checkpoints_weights/NAFNet_standard_ONN8LBlock_compare_v1/`、對應的 `runs/` 及 `results/` 子目錄。相同名稱會沿用資料夾並更新同名權重，若要保留另一輪實驗請更改 `experiment_name`。
+實驗資料夾名稱依序包含架構、訓練模式及實驗名稱。NAFNet Teacher 的蒸餾實驗會加上 `_NAFNetTeacher`，例如 `NAFNet_teacher_student_NAFNetTeacher_ONN_v1`。凍結版會加上 `_fixed`。相同名稱會沿用資料夾並更新同名權重，若要保留另一輪實驗請更改 `experiment_name`。
 
 訓練會在權重目錄保存 `config.py`，續訓時另存 `resume_config.py`。可以指定當時的設定來測試，或使用 `config_lists` 的歷史版本。
 
@@ -91,6 +106,19 @@ python train.py --config-name Restormer_ONN8LBlock_v16 --dry-run
 - 若 Windows PyTorch 的 TCPStore 初始化失敗，可將 `ddp_store_path` 設為各程序可存取的同一個全新暫存檔路徑，改用 FileStore。每次啟動使用不同檔名。這個選項只管程序群組初始化，不會啟動程序。
 - 加入一般 decoder 時，擴充 [build_decoder](../model_factory.py) 與模型參數即可。加入新的訓練策略時，在同一檔的 `MODELS` 登記訓練及推論類別，並在 [loss.py](../../loss.py) 的 `OBJECTIVES` 登記 loss 函式。模型回傳的 `output` 是驗證及測試用的重建影像，其他欄位可交給各自的 loss 使用。特殊權重拆分規則集中在 [checkpoints.py](../../checkpoints.py)。
 - 回歸測試可執行 `python -m unittest discover -s tests -p test_experiments.py`。
+
+## 檢查 MPRNet 與 NAFNet 的 loss
+
+在專案根目錄執行以下指令。兩次皆從頭訓練，固定 NumPy 與 PyTorch 初始種子，使用同一資料切分及順序，每次更新前寫入一列。只建立指定的新 CSV，不覆寫現有權重或紀錄。
+
+```bash
+python diagnose_baseline.py --model MPRNet --steps 300 --csv mprnet_trace.csv
+python diagnose_baseline.py --model NAFNet --steps 300 --csv nafnet_trace.csv
+```
+
+- 適用於單裝置、standard 模式、AdamW、無平移、無梯度累積。預設使用設定檔的全域 batch size，最多跑一個 epoch。可用 `--config` 指定當時的設定檔。要按原設定續訓檢查時，省略 `--model` 並確認 `resume_training` 和 checkpoint 路徑。
+- `onn_abs_max` 是 decoder 輸入峰值，`stage1_abs_max` 至 `stage3_abs_max` 是 MPRNet 補邊後的各階段輸出峰值。`pred_min`、`pred_max` 是實際計算 loss 的裁切後範圍。`onn_grad`、`decoder_grad` 是各自的梯度 L2 範數。出現 NaN 或 Inf 時寫完該列即停止更新。
+- `zero_l1` 是這批影像全部預測為零的平均絕對誤差。若 `l1` 長期接近它且預測幅度很小，請檢查模型是否只學到接近全黑的輸出。若 loss 突然暴增，可對照前後幾步的峰值及梯度。
 
 ## 官方來源與本地變更
 

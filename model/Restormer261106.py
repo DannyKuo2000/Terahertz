@@ -1,8 +1,8 @@
 """
-Teacher/student Restormer variant for the 2026-11-06 experiment.
+Teacher/student decoder. Keep the original class name for existing experiments.
 
-The teacher takes a three-channel optical field. Restormer pairs can
-distill eight matched stages even when their block counts differ.
+The teacher takes a three-channel optical field. Match whole stages so
+teacher and student may have different block counts and channel widths.
 """
 
 import torch
@@ -19,59 +19,79 @@ def teacher_settings(config):
                 num_refinement_blocks=config.get("teacher_num_refinement_blocks", 2))
 
 
+def build_teacher(config):
+    if config.get("teacher_model_name") == "NAFNet":
+        from .baselines import build_baseline
+        # Keep the shared 3 -> 1 projection outside the residual backbone.
+        return build_baseline("NAFNet", inp_channels=3, out_channels=3, params=config["teacher_nafnet"])
+    return OfficialRestormer(teacher_settings(config))
+
+
+def restormer_stages(net):
+    multipliers = {
+        "encoder_level1": 1, "encoder_level2": 2, "encoder_level3": 4,
+        "latent": 8, "decoder_level3": 4, "decoder_level2": 2,
+        "decoder_level1": 2, "refinement": 2,
+    }
+    return {name: (getattr(net, name), net.dim * scale) for name, scale in multipliers.items()}
+
+
+def nafnet_stages(net):
+    stages = {}
+    channels = net.intro.out_channels
+    for level, (encoder, down) in enumerate(zip(net.encoders, net.downs), 1):
+        stages[f"encoder_level{level}"] = (encoder, channels)
+        channels = down.out_channels
+    stages["middle_blks"] = (net.middle_blks, channels)
+    # Each decoder adds the skip connection from its matching encoder.
+    for index, decoder in enumerate(net.decoders):
+        level = len(net.encoders) - index
+        stages[f"decoder_level{level}"] = (decoder, net.downs[level - 1].in_channels)
+    return stages
+
+
 class Restormer(nn.Module):
     #! [TEACHER-STUDENT-261106] Begin: Student/teacher wrapper
     def __init__(self, config, *, student=None):
         super().__init__()
         self.student = OfficialRestormer(config) if student is None else student
-        teacher_config = teacher_settings(config)
         # Kept as a named module for checkpoint/interface compatibility.
         self.teacher_input_projection = nn.Identity()
-        self.teacher = OfficialRestormer(teacher_config)
-        # Official Restormer adds the input tensor as a residual. With a
-        # 3-channel teacher input this produces 3 output channels, so project
-        # the teacher prediction back to the reconstruction channel count.
+        self.teacher = build_teacher(config)
+        # Both backbones keep three channels through the residual connection.
         self.teacher_output_projection = nn.Conv2d(
             3, config["out_channels"], kernel_size=1
         )
         #! [TEACHER-STUDENT-261106] Added: Intermediate feature capture and alignment
-        feature_names = (
-            "encoder_level1", "encoder_level2", "encoder_level3", "latent",
-            "decoder_level3", "decoder_level2", "decoder_level1", "refinement",
-        )
         self._student_features = {}
         self._teacher_features = {}
         self._feature_hooks = []
-        if student is not None:
-            # Other backbones support output distillation without Restormer hooks.
-            self.teacher_feature_projections = nn.ModuleDict()
+        self.teacher_feature_projections = nn.ModuleDict()
+        if student is None and isinstance(self.teacher, OfficialRestormer):
+            # Preserve the original adapter keys and order for Restormer checkpoints.
+            student_stages = restormer_stages(self.student)
+            teacher_stages = restormer_stages(self.teacher)
+        elif config.get("teacher_model_name") == "NAFNet" and config.get("feature_distillation_weight", 0.05):
+            student_stages = nafnet_stages(self.student.backbone)
+            teacher_stages = nafnet_stages(self.teacher.backbone)
+        else:
             return
-        for name in feature_names:
+        if student_stages.keys() != teacher_stages.keys():
+            raise ValueError("NAFNet feature distillation requires the same number of encoder and decoder "
+                             "stages in both models. Check enc_blk_nums and dec_blk_nums.")
+        for name, (student_layer, student_channels) in student_stages.items():
+            teacher_layer, teacher_channels = teacher_stages[name]
             self._feature_hooks.append(
-                getattr(self.student, name).register_forward_hook(
+                student_layer.register_forward_hook(
                     self._make_feature_hook(self._student_features, name)
                 )
             )
             self._feature_hooks.append(
-                getattr(self.teacher, name).register_forward_hook(
+                teacher_layer.register_forward_hook(
                     self._make_feature_hook(self._teacher_features, name)
                 )
             )
-        student_dim = config["dim"]
-        teacher_dim = teacher_config["dim"]
-        feature_multipliers = {
-            "encoder_level1": 1, "encoder_level2": 2, "encoder_level3": 4,
-            "latent": 8, "decoder_level3": 4, "decoder_level2": 2,
-            "decoder_level1": 2, "refinement": 2,
-        }
-        self.teacher_feature_projections = nn.ModuleDict({
-            name: nn.Conv2d(
-                teacher_dim * multiplier,
-                student_dim * multiplier,
-                kernel_size=1,
-            )
-            for name, multiplier in feature_multipliers.items()
-        })
+            self.teacher_feature_projections[name] = nn.Conv2d(teacher_channels, student_channels, 1)
 
     @staticmethod
     def _make_feature_hook(storage, name):

@@ -46,6 +46,8 @@ def build_baseline(name, *, inp_channels=1, out_channels=1, params=None):
         params = getattr(config, f"{name.upper()}_CONFIG", {})
     name = name.lower()
     if name == "nafnet":
+        if len(params.get("enc_blk_nums", [])) != len(params.get("dec_blk_nums", [])):
+            raise ValueError("NAFNet requires enc_blk_nums and dec_blk_nums to have equal lengths.")
         net = NAFNet(img_channel=inp_channels, **params)
         multiple = net.padder_size
     elif name == "swinir":

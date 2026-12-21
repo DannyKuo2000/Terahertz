@@ -3,10 +3,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from experiment import teacher_model_name
 from .autoencoder import Autoencoder
 from .opticalSimulation import ONN
 from .RestormerOfficial import Restormer
-from .Restormer261106 import Restormer as TeacherStudentDecoder, teacher_settings
+from .Restormer261106 import Restormer as TeacherStudentDecoder, build_teacher
 
 
 def build_decoder(cfg):
@@ -22,7 +23,11 @@ def build_decoder(cfg):
 
 def teacher_config(cfg):
     if hasattr(cfg, "TEACHER_CONFIG"):
-        return {**cfg.RESTORMER_CONFIG, **cfg.TEACHER_CONFIG}
+        settings = {**cfg.RESTORMER_CONFIG, **cfg.TEACHER_CONFIG}
+        settings["teacher_model_name"] = teacher_model_name(cfg.MODEL_CONFIG)
+        if settings["teacher_model_name"] == "NAFNet":
+            settings["teacher_nafnet"] = {**cfg.NAFNET_CONFIG, **settings.get("teacher_nafnet", {})}
+        return settings
     if hasattr(cfg, "TEACHER_ONLY_CONFIG"):
         return cfg.TEACHER_ONLY_CONFIG
     return cfg.RESTORMER_261106_CONFIG
@@ -86,7 +91,7 @@ class TeacherOnlyModel(nn.Module):
         super().__init__()
         settings = teacher_config(cfg)
         self.encoder = ONN(cfg.ENCODER_CONFIG)
-        self.teacher = Restormer(teacher_settings(settings))
+        self.teacher = build_teacher(settings)
         self.teacher_output_projection = nn.Conv2d(3, settings["out_channels"], 1)
         self.teacher_use_energy = settings.get("teacher_use_energy", False)
 
@@ -171,13 +176,17 @@ def build_model(cfg, *, inference=False):
         raise ValueError(f"Unknown training_mode {mode!r}. Choose from {tuple(MODELS)}")
     if mode != "standard" and cfg.TRAINING_CONFIG.get("use_shift_consistency"):
         raise ValueError("use_shift_consistency is supported in standard mode only.")
-    if options["model_name"].lower() != "restormer":
-        if mode == "teacher_only":
-            raise ValueError("The optical-field teacher uses Restormer. Set model_name='Restormer'.")
-        if mode == "teacher_student" and not inference:
-            settings = teacher_config(cfg)
-            if settings.get("feature_distillation_weight", 0.05) != 0 or settings.get("distillation_loss_weight", 0) <= 0:
-                raise ValueError("Only Restormer has the eight matched features. For another student, "
-                                 "set feature_distillation_weight=0 and distillation_loss_weight>0.")
+    if mode == "teacher_student" and not inference:
+        settings = teacher_config(cfg)
+        teacher = settings.get("teacher_model_name", "Restormer")
+        student = options["model_name"]
+        feature_weight = settings.get("feature_distillation_weight", 0.05)
+        output_weight = settings.get("distillation_loss_weight", 0.05)
+        if teacher.lower() != student.lower() and (feature_weight != 0 or output_weight <= 0):
+            raise ValueError(f"{teacher} teacher and {student} student require "
+                             "feature_distillation_weight=0 and distillation_loss_weight>0. "
+                             "For NAFNet feature distillation set both model_name and teacher_model_name to NAFNet.")
+        if teacher == "NAFNet" and (min(feature_weight, output_weight) < 0 or max(feature_weight, output_weight) == 0):
+            raise ValueError("NAFNet distillation weights must be nonnegative with at least one positive weight.")
     train_model, test_model = MODELS[mode]
     return (test_model if inference else train_model)(cfg)

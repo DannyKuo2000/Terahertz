@@ -11,9 +11,9 @@ from tqdm import tqdm
 
 from checkpoints import fixed_mode, initialize_teacher, resume, save_epoch
 from dataset import get_dataloaders
-from experiment import parse_config, save_config
+from experiment import parse_config, save_config, teacher_model_name
 from loss import build_criterion, compute_loss
-from model.model_factory import build_model
+from model.model_factory import build_model, teacher_config
 from shared_training_utils import init_distributed, log_epoch, psnr
 
 
@@ -130,6 +130,13 @@ def run(cfg, device):
         print(f"[Experiment] {cfg.source} | {cfg.MODEL_CONFIG}")
         print(f"[Output] {settings['checkpoints_weights_save_dir']}")
     core = build_model(cfg).to(device)
+    if rank == 0 and cfg.MODEL_CONFIG["training_mode"] == "teacher_student":
+        weights = teacher_config(cfg)
+        feature_weight = weights.get("feature_distillation_weight", 0.05)
+        count = len(core.decoder.teacher_feature_projections) if feature_weight else 0
+        print(f"[Distillation] teacher={teacher_model_name(cfg.MODEL_CONFIG)} "
+              f"student={cfg.MODEL_CONFIG['model_name']} feature_pairs={count} "
+              f"feature_weight={feature_weight} output_weight={weights.get('distillation_loss_weight', 0.05)}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)
     if rank == 0:

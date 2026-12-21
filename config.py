@@ -2,8 +2,9 @@ from experiment import run_name, run_paths
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
-    "model_name": "Restormer",        # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
-    "training_mode": "standard",       # standard | teacher_only | teacher_student
+    "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
+    "training_mode": "teacher_student",  # standard | teacher_only | teacher_student
+    "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # teacher_student 第二階段才開啟
     "experiment_name": "ONN8LBlock_compare_v1",  # 同模型重跑新實驗請改版本
 }
@@ -361,10 +362,12 @@ AUTOENCODER_CONFIG = {
 }
 
 # teacher_only 和 teacher_student 共用 Teacher 的架構與光場輸入設定。
-TEACHER_RUN = run_name(dict(MODEL_CONFIG, model_name="Restormer", training_mode="teacher_only"))
+TEACHER_RUN = run_name(dict(MODEL_CONFIG, training_mode="teacher_only"))
 TEACHER_CONFIG = {
     "teacher_checkpoint_path": f"./checkpoints_weights/{TEACHER_RUN}/best_model.pth",
     "teacher_use_energy": True,  # False: [amplitude, sin(phase), cos(phase)], True:  [energy=amplitude**2, sin(phase), cos(phase)]
+    "teacher_nafnet": {},  # 沿用 NAFNET_CONFIG，可局部覆寫，例如 {"width": 16}
+    # 以下 dim、heads 和 block 設定僅供 Restormer Teacher 使用。
     "teacher_dim": 16,  #! dim in each layer: teacher_dim, teacher_dim*2, teacher_dim*4, teacher_dim*8
     # Attention heads for teacher at levels 1/2/3/latent.
     # Each value must divide the corresponding teacher channel count.
@@ -373,7 +376,7 @@ TEACHER_CONFIG = {
     "teacher_num_refinement_blocks": 1,
     "teacher_loss_weight": 1.0,
     "distillation_loss_weight": 0.0,       # 跨架構 Student 須設為正數
-    "feature_distillation_weight": 0.05,   # 8 個 Restormer 階段，跨架構須設為 0
+    "feature_distillation_weight": 0.05,   # Restormer 8 組，預設 NAFNet 9 組，跨架構須設為 0
 }
 # 保留給 261106 分析程式。
 RESTORMER_261106_CONFIG = {**RESTORMER_CONFIG, **TEACHER_CONFIG, "fixed_teacher_and_onn": MODEL_CONFIG["fixed_teacher_and_onn"]}

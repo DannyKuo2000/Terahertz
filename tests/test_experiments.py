@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 from checkpoints import initialize_teacher, load_inference, resume, save_epoch
-from experiment import load_config, run_paths, save_config
+from experiment import load_config, run_name, run_paths, save_config
 from loss import build_criterion, compute_loss
 from model.model_factory import build_model
 from train import build_scheduler
@@ -15,7 +15,7 @@ from train import build_scheduler
 class ExperimentTests(unittest.TestCase):
     def setUp(self):
         self.cfg = load_config()
-        self.cfg.MODEL_CONFIG.update(model_name="Restormer", training_mode="standard",
+        self.cfg.MODEL_CONFIG.update(model_name="Restormer", teacher_model_name="auto", training_mode="standard",
                                      fixed_teacher_and_onn=False)
         self.cfg.TRAINING_CONFIG.update(use_shift_consistency=False, resume_training=False)
         self.cfg.TEACHER_CONFIG.update(feature_distillation_weight=0.05, distillation_loss_weight=0.0)
@@ -40,6 +40,12 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(training["checkpoints_weights_save_dir"], testing["weight_save_dir"])
             directories.add(testing["weight_save_dir"])
         self.assertEqual(len(directories), 4)
+        options = dict(self.cfg.MODEL_CONFIG, model_name="NAFNet", training_mode="teacher_student")
+        legacy = dict(options)
+        del legacy["teacher_model_name"]
+        self.assertEqual(run_name(legacy), run_name(dict(options, teacher_model_name="Restormer")))
+        self.assertNotEqual(run_name(legacy), run_name(options))
+        self.assertTrue(run_name(dict(options, training_mode="teacher_only")).startswith("NAFNet_teacher_only_"))
         cfg = load_config(force_mode="teacher_student")
         path = self.root / "snapshot.py"
         save_config(cfg, path)
@@ -60,6 +66,13 @@ class ExperimentTests(unittest.TestCase):
                 self.assertTrue(all(p.grad is not None for p in model.parameters() if p.requires_grad))
 
     def test_frozen_teacher_and_resume(self):
+        self.check_frozen_teacher_and_resume(8)
+
+    def test_frozen_nafnet_and_resume(self):
+        self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        self.check_frozen_teacher_and_resume(9)
+
+    def check_frozen_teacher_and_resume(self, stage_count):
         cfg = self.cfg
         cfg.MODEL_CONFIG.update(training_mode="teacher_only")
         teacher = self.model()
@@ -72,7 +85,9 @@ class ExperimentTests(unittest.TestCase):
         model.train()
         self.assertFalse(model.decoder.teacher.training)
         outputs = model(self.images)
-        self.assertEqual(len(outputs["features"]), 8)
+        self.assertEqual(len(outputs["features"]), stage_count)
+        with torch.no_grad():
+            torch.testing.assert_close(outputs["teacher"], teacher.eval()(self.images)["output"])
         for feature, aligned in outputs["features"].values():
             self.assertEqual(feature.shape, aligned.shape)
         optimizer = torch.optim.AdamW(p for p in model.parameters() if p.requires_grad)
@@ -84,6 +99,11 @@ class ExperimentTests(unittest.TestCase):
         save_epoch(cfg, model, optimizer, scheduler, 0, 1, 0.2, 0.2, True)
         restored = self.model()
         self.assertEqual(resume(cfg, restored, optimizer, scheduler), (1, 1, 0.2))
+        if stage_count == 9:
+            cfg.MODEL_CONFIG["teacher_model_name"] = "Restormer"
+            with self.assertRaisesRegex(ValueError, "teacher_model_name"):
+                resume(cfg, restored, optimizer, scheduler)
+            cfg.MODEL_CONFIG["teacher_model_name"] = "auto"
         student = self.model(inference=True)
         load_inference(student, self.root / "best_model.pth", cfg)
         self.assertFalse(hasattr(student.decoder, "teacher"))
@@ -92,9 +112,58 @@ class ExperimentTests(unittest.TestCase):
             torch.testing.assert_close(restored.eval()(self.images)["output"], expected)
             torch.testing.assert_close(student.eval()(self.images)["output"], expected)
 
+    def test_nafnet_feature_distillation(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(model_name="NAFNet", training_mode="teacher_student")
+        cfg.TEACHER_CONFIG.update(teacher_nafnet=dict(width=12, middle_blk_num=1))
+        model = self.model()
+        decoder = model.decoder
+        self.assertEqual(decoder.teacher.backbone.intro.in_channels, 3)
+        self.assertEqual(decoder.student.backbone.intro.in_channels, 1)
+        self.assertEqual(decoder.teacher_feature_projections["middle_blks"].in_channels, 12 * 16)
+        outputs = model(self.images)
+        pairs = outputs["features"]
+        self.assertEqual(list(pairs), ["encoder_level1", "encoder_level2", "encoder_level3",
+                                      "encoder_level4", "middle_blks", "decoder_level4",
+                                      "decoder_level3", "decoder_level2", "decoder_level1"])
+        criterion = build_criterion(cfg)
+        feature_loss = sum(criterion(s, t) for s, t in pairs.values()) / len(pairs)
+        loss = compute_loss(outputs, self.images, criterion, cfg)
+        torch.testing.assert_close(loss, criterion(outputs["output"], self.images)
+                                   + criterion(outputs["teacher"], self.images) + 0.05 * feature_loss)
+        feature_loss.backward(retain_graph=True)
+        self.assertIsNone(decoder.teacher.backbone.intro.weight.grad)
+        self.assertGreater(decoder.student.backbone.intro.weight.grad.abs().sum().item(), 0)
+        for project in decoder.teacher_feature_projections.values():
+            self.assertGreater(project.weight.grad.abs().sum().item(), 0)
+        model.zero_grad(set_to_none=True)
+        loss.backward()
+        self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all()
+                            for p in model.parameters() if p.requires_grad))
+
+    def test_nafnet_stage_count_mismatch(self):
+        self.cfg.MODEL_CONFIG.update(model_name="NAFNet", training_mode="teacher_student")
+        self.cfg.TEACHER_CONFIG.update(teacher_nafnet=dict(enc_blk_nums=[1, 1], dec_blk_nums=[1, 1]))
+        with self.assertRaisesRegex(ValueError, "same number"):
+            self.model()
+
+    def test_explicit_nafnet_teacher_with_restormer_student(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(teacher_model_name="NAFNet", training_mode="teacher_student")
+        with self.assertRaisesRegex(ValueError, "feature_distillation_weight"):
+            self.model()
+        cfg.TEACHER_CONFIG.update(feature_distillation_weight=0.0, distillation_loss_weight=0.05)
+        model = self.model()
+        self.assertEqual(model.decoder.teacher.backbone.intro.in_channels, 3)
+        outputs = model(self.images)
+        self.assertFalse(outputs["features"])
+        compute_loss(outputs, self.images, build_criterion(cfg), cfg).backward()
+        self.assertIsNotNone(model.decoder.teacher.backbone.intro.weight.grad)
+
     def test_output_only_distillation(self):
         cfg = self.cfg
         cfg.MODEL_CONFIG.update(model_name="NAFNet", training_mode="teacher_student")
+        del cfg.MODEL_CONFIG["teacher_model_name"]  # Archived runs used a Restormer teacher.
         with self.assertRaisesRegex(ValueError, "feature_distillation_weight"):
             self.model()
         cfg.TEACHER_CONFIG.update(feature_distillation_weight=0.0, distillation_loss_weight=0.2)
