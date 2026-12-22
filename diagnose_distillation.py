@@ -1,8 +1,14 @@
-"""Compare a trusted teacher/student checkpoint against an all-black prediction.
+"""
+Compare a trusted teacher/student checkpoint against an all-black prediction.
 
 Run on one device from the project root. No files are written. With --steps,
 each branch starts from the same weights and AdamW state, fits one training
 batch at a constant LR and evaluates on the same held-out images.
+
+CUDA_VISIBLE_DEVICES=2 python diagnose_distillation.py \
+    checkpoints_weights/NAFNet_teacher_student_NAFNetTeacher_ONN_v1 \
+    --steps 200
+
 """
 import argparse
 import copy
@@ -16,7 +22,7 @@ from torch.nn import functional as F
 from checkpoints import fixed_mode, read_checkpoint
 from dataset import get_dataloaders
 from experiment import load_config, teacher_model_name
-from loss import build_criterion, compute_loss, loss_names
+from loss import build_criterion, compute_loss
 from model.model_factory import build_model, field_input, resize_like, teacher_config
 from shared_training_utils import psnr
 
@@ -62,11 +68,6 @@ def probe(cfg, checkpoint, device, train_batch, validation, steps, branch):
         # Keep training the teacher but stop its reconstruction gradient at the field.
         model.decoder.teacher_input_projection.register_forward_pre_hook(
             lambda module, args: (args[0].detach(),))
-    if branch in ("student_mse", "both_mse"):
-        cfg = copy.copy(cfg)
-        cfg.TRAINING_CONFIG = dict(cfg.TRAINING_CONFIG, student_loss="MSE")
-        if branch == "both_mse":
-            cfg.TRAINING_CONFIG["teacher_loss"] = "MSE"
     criterion = build_criterion(cfg)
     if branch == "baseline":
         report(model, validation, "initial/val")
@@ -81,6 +82,10 @@ def probe(cfg, checkpoint, device, train_batch, validation, steps, branch):
         if branch == "no_features":
             outputs["features"] = {}
         loss = compute_loss(outputs, train_batch, criterion, cfg)
+        if branch == "student_mse":
+            # Replace only the student's data term. Keep teacher and feature losses unchanged.
+            s = outputs["output"]
+            loss = loss - criterion(s, train_batch) + F.mse_loss(s, train_batch)
         if not torch.isfinite(loss):
             print(f"{branch}: non-finite loss at step {i + 1}")
             return
@@ -113,10 +118,8 @@ def main():
     if fixed_mode(cfg) != ckpt["fixed_teacher_and_onn"]:
         parser.error("Inconsistent frozen mode in checkpoint.")
     weights = teacher_config(cfg)
-    settings.update(ckpt.get("loss_config", {}))
-    names = loss_names(cfg)
     print(f"epoch={ckpt['epoch'] + 1} step={ckpt['global_step']} fixed={fixed_mode(cfg)} "
-          f"lr={ckpt['optimizer_state_dict']['param_groups'][0]['lr']:.6g} losses={names} "
+          f"lr={ckpt['optimizer_state_dict']['param_groups'][0]['lr']:.6g} loss={settings['loss']} "
           f"feature_weight={weights.get('feature_distillation_weight', 0.05)}")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train, val, _ = get_dataloaders(cfg.DATASET_CONFIG, args.batch_size, 0, distributed=False)
@@ -125,10 +128,8 @@ def main():
     branches = ["baseline"]
     if args.steps:
         branches.append("lower_lr")
-        if names["student_loss"] == "L1":
+        if settings["loss"] == "L1":
             branches.append("student_mse")
-        if not fixed_mode(cfg) and names["teacher_loss"] == "L1":
-            branches.append("both_mse")
         if weights.get("feature_distillation_weight", 0.05):
             branches.append("no_features")
         if not fixed_mode(cfg):

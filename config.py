@@ -15,12 +15,27 @@ from experiment import run_name, run_paths
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
     "model_name": "MPRNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
-    "training_mode": "standard",  # standard | teacher_only | teacher_student
+    "training_mode": "teacher_student_v2",  # standard | teacher_only | teacher_student | teacher_student_v2
     "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
-    "fixed_teacher_and_onn": False,    # teacher_student 第二階段才開啟
+    "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
     "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
 }
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
+
+# 僅 teacher_student_v2 使用。以相機強度圖為座標，推論不需 Teacher 或相位。
+V2_CONFIG = {
+    "grid": 10,              # 每邊 patch 數，10×10 對應 4,950 個不重複配對
+    "patch_size": 10,        # 100×100 量測圖中每個 patch 的邊長
+    "dim": 32,
+    "center_strength": 1.0,  # 設 0 取消中心偏重，保留距離權重
+    "center_sigma": 0.45,    # 座標範圍 [-1, 1]
+    "local_sigma": 1.5,      # 單位為 patch 間距
+    "global_mix": 0.5,       # 距離核與全域均勻核的混合比例
+    "temperature": 0.5,
+    "residual_scale": 0.25,  # 設 0 關閉送入 decoder 的互動修正
+    "relation_weight": 0.01,       # 設 0 取消複數光場關係監督
+    "stage_relation_weight": 0.005, # 設 0 取消各層的區塊關係蒸餾
+}
 
 # 各 baseline 的灰階 decoder 約 46 萬個可訓練參數。
 NAFNET_CONFIG = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_blk_nums=[1, 2, 1, 1])
@@ -387,8 +402,8 @@ TEACHER_CONFIG = {
     "teacher_num_blocks": [1, 1, 1, 1],
     "teacher_num_refinement_blocks": 1,
     "teacher_loss_weight": 1.0,
-    "distillation_loss_weight": 0.0,       # 跨架構 Student 須設為正數
-    "feature_distillation_weight": 0.05,   # Restormer 8 組，預設 NAFNet 9 組，跨架構須設為 0
+    "distillation_loss_weight": 0.0,       # v1 跨架構 Student 須設為正數
+    "feature_distillation_weight": 0.05,   # Restormer 8 組、NAFNet 預設 9 組。跨架構 v1 須設 0，v2 對齊 1 組
 }
 # 保留給 261106 分析程式。
 RESTORMER_261106_CONFIG = {**RESTORMER_CONFIG, **TEACHER_CONFIG, "fixed_teacher_and_onn": MODEL_CONFIG["fixed_teacher_and_onn"]}
@@ -414,11 +429,15 @@ TRAINING_CONFIG = {
 
 
     # ====== Resume training ======
-    "resume_training": False,  #! switch, if want to start trainging from checkpoint
-    # "resume_checkpoint_path": "...",  # 預設使用此實驗的 last_checkpoint.pth
-    "reset_scheduler_on_resume": False,
-    "resume_learning_rate": None,  # 保留 checkpoint 的 LR，填數字可覆寫
-    "tensorboard_purge_step": None,
+    # 一般中斷後繼續：只改 resume_training=True，保留下面四個預設值即可。
+    # 保留原實驗再重跑：改 experiment_name，指定原 checkpoint，保持模型、Teacher、訓練及凍結模式一致。
+    "resume_training": False,  # True 自動讀取已完成的 epoch、更新次數及 optimizer 狀態
+    "resume_checkpoint_path": "last",  # "last" 最新、"best" 最佳（皆為本實驗），也可填 .pth 路徑
+    # "resume_checkpoint_path": "NAFNet_teacher_student_NAFNetTeacher_ONN_v1/checkpoints/epoch336_loss0.0010_20261222_045451.pth",  # 取代上一行，可省略 ./checkpoints_weights/
+    "reset_scheduler_on_resume": False,  # False 接續原排程，True 用剩餘步數重啟 cosine（T_max="auto"）
+    "resume_learning_rate": None,  # None 沿用 checkpoint 的 LR。指定新值可填 3e-4 或 (200 / 40)**0.5 * 3e-4
+    "tensorboard_purge_step": "auto",  # 舊實驗自動隱藏重跑區段，新實驗不清理。None 關閉，336 從第 337 輪起隱藏
+    # purge 只影響 TensorBoard，CSV 仍會追加。啟動前用 python train.py --dry-run 核對續訓進度。
 
     # === Parallel ===
     "distributed": False,  #!
@@ -431,8 +450,7 @@ TRAINING_CONFIG = {
     # === Training hyperparameters ===
     "global_batch_size": 40,  #!
     "epochs": 5000,
-    # "max_iterations": 700_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
-    "max_iterations": 1_500_000,  #! Warning: need to change T_max in scheduler_params below if you change this value
+    "max_iterations": 1_500_000,  # 累計更新上限（含已跑步數）。例如總共跑 500K 就填 500_000
 
     # Loss 可選 "L1" 或 "MSE"。standard 使用 loss，舊設定缺少下列欄位時也沿用 loss。
     "loss": "L1",
@@ -453,8 +471,7 @@ TRAINING_CONFIG = {
     "use_scheduler": True,
     "scheduler_type": "CosineAnnealingLR",
     "scheduler_params": {
-        "T_max": 1_500_000,  # how many scheduler.step() to reach "eta_min"
-        # "T_max": 250_000,
+        "T_max": "auto",  # 新訓練用 max_iterations，重啟用 max_iterations - global_step。手動指定可填 250_000
         "eta_min": 1e-8,  # original eta_min: 1e-6,
     },
 

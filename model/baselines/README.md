@@ -62,6 +62,7 @@ python test.py
 | `teacher_student` | Restormer、NAFNet | False | 同架構時可聯合訓練 ONN、Student、Teacher 和特徵投影層，測試 Student |
 | `teacher_student` | Restormer、NAFNet | True | 讀取 Teacher-only 權重並凍結 ONN 與 Teacher，更新 Student 和特徵投影層 |
 | `teacher_student` | 任一跨架構配對 | 皆可 | Restormer 或 NAFNet Teacher 搭配輸出蒸餾，需調整下方兩個權重 |
+| [`teacher_student_v2`](../teacher_student_v2.md) | 五種 Student | 皆可 | 強度圖區塊互動、光場與各階段關係蒸餾，跨架構對齊一組全解析度特徵 |
 
 ### Teacher 設定與兩階段訓練
 
@@ -82,9 +83,12 @@ MODEL_CONFIG = {
 - `TEACHER_CONFIG` 控制 Teacher 寬度、各階段深度、head 數、輸入與三項 loss 權重。`teacher_use_energy=True` 使用強度，False 使用振幅，另外兩個通道固定為相位的正弦與餘弦。
 - NAFNet Teacher 預設沿用 `NAFNET_CONFIG` 的寬度與深度，權重與 Student 分開。可在 `TEACHER_CONFIG` 加入 `"teacher_nafnet": {"width": 16}` 只改 Teacher 寬度。預設比對 encoder 1–4、middle_blks、decoder 4–1 共九組。雙方的下採樣階段數須相同，每階段的 block 數可不同。
 - Restormer 比對 encoder 1–3、latent、decoder 3–1 及 refinement 共八個階段。兩種架構都先對 Teacher 特徵做 detach，再經可訓練的 1×1 卷積對齊通道，必要時用雙線性插值對齊尺寸。各階段的 loss 取平均。
-- 跨架構 Student 只支援最終影像蒸餾。請在 `TEACHER_CONFIG` 設定 `feature_distillation_weight=0.0` 與正的 `distillation_loss_weight`，例如 `0.05`。保留預設值時會明確報錯，防止誤用不同架構的中間特徵。
+- 原版 `teacher_student` 跨架構時只支援最終影像蒸餾。請在 `TEACHER_CONFIG` 設定 `feature_distillation_weight=0.0` 與正的 `distillation_loss_weight`，例如 `0.05`。V2 可保留預設特徵蒸餾權重。
 - 兩階段訓練先用 `teacher_only` 訓練。保留相同的 `experiment_name`、ONN、Teacher 結構與光場設定，改成 `teacher_student` 並設 `fixed_teacher_and_onn=True`。第一次進入第二階段請維持 `resume_training=False`，程式會載入同組 Teacher-only 的最佳權重。也可用 `teacher_checkpoint_path` 指定其他相容的權重。
 - 從同一階段中斷處繼續時設 `TRAINING_CONFIG["resume_training"]=True`。預設從該實驗的 `last_checkpoint.pth` 恢復權重、optimizer、scheduler、epoch、更新次數和 RNG。保留原學習率時使用 `resume_learning_rate=None` 和 `reset_scheduler_on_resume=False`。
+- `resume_checkpoint_path` 可用 `"last"`、`"best"`、完整 checkpoint 路徑或相對於 `checkpoints_weights/` 的路徑。另開實驗時請換 `experiment_name` 並填原檔路徑。先執行 `python train.py --dry-run`，從 `[Training]` 確認下一輪、剩餘步數、LR 和 TensorBoard 設定。試跑不寫入紀錄。
+- `max_iterations` 包含已完成的更新。使用 cosine 且 `T_max="auto"` 時，從頭訓練採用總步數。續訓設 `reset_scheduler_on_resume=True` 時，新排程會用剩餘步數，初始 LR 由 `resume_learning_rate` 指定或沿用 checkpoint。設為 False 會恢復舊排程，即使改了總步數也會保留儲存的週期。可用整數指定新週期。
+- `tensorboard_purge_step="auto"` 只在續訓同一實驗且已有 TensorBoard 事件檔時，隱藏即將重跑的舊區段。程式使用從零開始的 epoch 作為 TensorBoard step，例如完成第 336 輪後從 step 336 接續。可指定整數或用 `None` 停用。CSV 維持追加寫入。
 
 ### 分開設定重建與蒸餾 loss
 

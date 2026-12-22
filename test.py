@@ -5,7 +5,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 from checkpoints import load_inference
-from experiment import parse_config
+from experiment import DISTILLATION_MODES, parse_config
 from model.model_factory import build_model
 from testing_analysis import run_model_test
 
@@ -13,8 +13,8 @@ from testing_analysis import run_model_test
 def main(argv=None, **config_options):
     cfg = parse_config(argv, **config_options)
     mode = cfg.MODEL_CONFIG["training_mode"]
-    label = {"teacher_student": "Student", "teacher_only": "Teacher"}.get(
-        mode, cfg.MODEL_CONFIG["model_name"])
+    label = "Student" if mode in DISTILLATION_MODES else (
+        "Teacher" if mode == "teacher_only" else cfg.MODEL_CONFIG["model_name"])
     settings = dict(cfg.TESTING_CONFIG)
     if mode != "teacher_only":
         settings["show_teacher_input_channels"] = False

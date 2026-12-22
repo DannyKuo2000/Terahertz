@@ -5,6 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
+DISTILLATION_MODES = ("teacher_student", "teacher_student_v2")
+
+
 def teacher_model_name(options):
     # Archived configs without this option always used a Restormer teacher.
     name = options.get("teacher_model_name", "Restormer").lower()
@@ -21,7 +24,7 @@ def run_name(options):
     name = options["model_name"]
     if mode == "teacher_only":
         name = teacher_model_name(options)
-    elif mode == "teacher_student":
+    elif mode in DISTILLATION_MODES:
         teacher = teacher_model_name(options)
         if teacher != "Restormer":  # Keep existing Restormer teacher paths.
             mode += f"_{teacher}Teacher"

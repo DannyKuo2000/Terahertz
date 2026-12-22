@@ -5,11 +5,11 @@ from pathlib import Path
 
 import torch
 
-from checkpoints import initialize_teacher, load_inference, resume, save_epoch
+from checkpoints import initialize_teacher, load_inference, load_intensity_decoder, resume, save_epoch
 from experiment import load_config, run_name, run_paths, save_config
 from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model
-from train import build_scheduler
+from train import build_scheduler, train_epoch
 
 
 class ExperimentTests(unittest.TestCase):
@@ -36,12 +36,13 @@ class ExperimentTests(unittest.TestCase):
     def test_paths_and_snapshot(self):
         directories = set()
         for mode, fixed in [("standard", False), ("teacher_only", False),
-                            ("teacher_student", False), ("teacher_student", True)]:
+                            ("teacher_student", False), ("teacher_student", True),
+                            ("teacher_student_v2", False), ("teacher_student_v2", True)]:
             options = dict(self.cfg.MODEL_CONFIG, training_mode=mode, fixed_teacher_and_onn=fixed)
             training, testing = run_paths(options)
             self.assertEqual(training["checkpoints_weights_save_dir"], testing["weight_save_dir"])
             directories.add(testing["weight_save_dir"])
-        self.assertEqual(len(directories), 4)
+        self.assertEqual(len(directories), 6)
         options = dict(self.cfg.MODEL_CONFIG, model_name="NAFNet", training_mode="teacher_student")
         legacy = dict(options)
         del legacy["teacher_model_name"]
@@ -74,14 +75,18 @@ class ExperimentTests(unittest.TestCase):
         self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
         self.check_frozen_teacher_and_resume(9)
 
-    def check_frozen_teacher_and_resume(self, stage_count):
+    def test_frozen_nafnet_v2_and_resume(self):
+        self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        self.check_frozen_teacher_and_resume(9, "teacher_student_v2")
+
+    def check_frozen_teacher_and_resume(self, stage_count, mode="teacher_student"):
         cfg = self.cfg
         cfg.MODEL_CONFIG.update(training_mode="teacher_only")
         teacher = self.model()
         teacher_path = self.root / "teacher.pth"
         torch.save(teacher.state_dict(), teacher_path)
         cfg.TEACHER_CONFIG["teacher_checkpoint_path"] = str(teacher_path)
-        cfg.MODEL_CONFIG.update(training_mode="teacher_student", fixed_teacher_and_onn=True)
+        cfg.MODEL_CONFIG.update(training_mode=mode, fixed_teacher_and_onn=True)
         model = self.model()
         initialize_teacher(model, cfg)
         model.train()
@@ -116,6 +121,56 @@ class ExperimentTests(unittest.TestCase):
             expected = model.eval()(self.images)["output"]
             torch.testing.assert_close(restored.eval()(self.images)["output"], expected)
             torch.testing.assert_close(student.eval()(self.images)["output"], expected)
+            if mode == "teacher_student_v2":
+                from latent_occlusion_analysis import ModelAdapter
+                path = self.root / "last_checkpoint.pth"
+                adapter = ModelAdapter(cfg, path, self.device, {"model_type": "student"})
+                intensity = adapter.encode(self.images)
+                torch.testing.assert_close(adapter.decode(intensity), expected)
+                decoder = load_intensity_decoder(cfg, path, self.device)
+                self.assertFalse(hasattr(decoder, "encoder"))
+                torch.testing.assert_close(decoder(intensity), expected)
+                cfg.V2_CONFIG["center_strength"] = 2.0
+                with self.assertRaisesRegex(ValueError, "V2_CONFIG"):
+                    load_intensity_decoder(cfg, path)
+                with self.assertRaisesRegex(ValueError, "V2_CONFIG"):
+                    resume(cfg, restored, optimizer, scheduler)
+
+    def test_joint_v2_cross_architecture(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(model_name="MPRNet", training_mode="teacher_student_v2")
+        del cfg.V2_CONFIG  # A server config can opt in with just the mode.
+        model = self.model()
+        outputs = model(self.images)
+        self.assertEqual(list(outputs["features"]), ["full_resolution"])
+        s, t = outputs["features"]["full_resolution"]
+        self.assertEqual(s.shape, t.shape)
+        self.assertEqual(s.shape[-2:], self.images.shape[-2:])
+        criterion = build_criterion(cfg)
+        expected = (outputs["output"] - self.images).square().mean() + (outputs["teacher"] - self.images).square().mean()
+        expected += 0.05 * (s - t).abs().mean()
+        expected += 0.01 * outputs["relation_loss"] + 0.005 * outputs["stage_relation_loss"]
+        loss = compute_loss(outputs, self.images, criterion, cfg)
+        torch.testing.assert_close(loss, expected)
+        loss.backward()
+        self.assertTrue(all(p.grad is not None and p.grad.isfinite().all()
+                            for p in model.parameters() if p.requires_grad))
+
+    def test_v2_stage_supervision_without_projections(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(model_name="NAFNet", training_mode="teacher_student_v2")
+        cfg.TEACHER_CONFIG.update(feature_distillation_weight=0)
+        cfg.V2_CONFIG = dict(residual_scale=0., relation_weight=0.)
+        cfg.TRAINING_CONFIG.update(grad_accum_steps=1, max_iterations=2)
+        model = self.model()
+        self.assertFalse(model.decoder.teacher_feature_projections)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
+        stats, step = train_epoch(cfg, model, [(self.images, None)] * 2,
+                                  build_criterion(cfg), optimizer, None, self.device, 0, False)
+        self.assertEqual(step, 2)
+        self.assertEqual(stats[2], 0)
+        self.assertGreater(stats[3], 0)
+        self.assertTrue(torch.isfinite(torch.tensor(stats)).all())
 
     def test_nafnet_feature_distillation(self):
         cfg = self.cfg

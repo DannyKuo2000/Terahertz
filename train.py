@@ -9,9 +9,9 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import CosineAnnealingLR, ReduceLROnPlateau, StepLR
 from tqdm import tqdm
 
-from checkpoints import fixed_mode, initialize_teacher, resume, save_epoch
+from checkpoints import fixed_mode, initialize_teacher, resume, resume_path, save_epoch
 from dataset import get_dataloaders
-from experiment import parse_config, save_config, teacher_model_name
+from experiment import DISTILLATION_MODES, parse_config, save_config, teacher_model_name
 from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model, teacher_config
 from shared_training_utils import init_distributed, log_epoch, psnr
@@ -33,23 +33,61 @@ def setup_device(settings):
     return device
 
 
-def build_scheduler(optimizer, settings):
+def build_scheduler(optimizer, settings, *, completed_steps=0):
     if not settings.get("use_scheduler"):
         return None
     schedulers = {c.__name__: c for c in (ReduceLROnPlateau, StepLR, CosineAnnealingLR)}
     name = settings["scheduler_type"]
     if name not in schedulers:
         raise ValueError(f"Unknown scheduler: {name}")
-    return schedulers[name](optimizer, **settings["scheduler_params"])
+    params = dict(settings["scheduler_params"])
+    if name == "CosineAnnealingLR":
+        if params.get("T_max") == "auto":
+            params["T_max"] = settings["max_iterations"] - completed_steps
+        if type(params.get("T_max")) is not int or params["T_max"] <= 0:
+            raise ValueError("T_max must be a positive integer or 'auto' with max_iterations > global_step.")
+    return schedulers[name](optimizer, **params)
+
+
+def prepare_training(cfg, model, optimizer):
+    """Continue the saved schedule, or start a new one after loading the optimizer."""
+    settings = cfg.TRAINING_CONFIG
+    restarting = settings.get("resume_training") and settings.get("reset_scheduler_on_resume")
+    scheduler = None if restarting else build_scheduler(optimizer, settings)
+    start, step, best = 0, 0, float("inf")
+    if settings.get("resume_training"):
+        start, step, best = resume(cfg, model, optimizer, scheduler)
+        if step >= settings["max_iterations"] or start >= settings["epochs"]:
+            raise ValueError(f"Checkpoint already completed {start} epochs and {step} updates. "
+                             "Set epochs and max_iterations above these cumulative counts.")
+        if restarting:
+            scheduler = build_scheduler(optimizer, settings, completed_steps=step)
+    return start, step, best, scheduler
+
+
+def tensorboard_purge_step(settings, start):
+    if not settings.get("resume_training"):
+        return None
+    value = settings.get("tensorboard_purge_step")
+    if value == "auto":
+        # add_scalar / add_image use zero-based epochs, not optimizer updates.
+        # Never hide another experiment's history when branching from its checkpoint.
+        root = Path(settings["checkpoints_weights_save_dir"]).resolve()
+        if resume_path(settings).resolve().parent not in (root, root / "checkpoints"):
+            return None
+        return start if any(Path(settings["writer_save_path"]).glob("events.out.tfevents.*")) else None
+    if value is not None and (type(value) is not int or value < 0):
+        raise ValueError("tensorboard_purge_step must be 'auto', None or a nonnegative integer.")
+    return value
 
 
 def summarize(totals):
     if dist.is_initialized():
         dist.all_reduce(totals)
-    loss, batches, squared_error, pixels = totals.tolist()
+    loss, batches, squared_error, pixels, *extra = totals.tolist()
     if not batches:
         raise ValueError("Empty dataset split. Check dataset size and valid_ratio.")
-    return loss / batches, squared_error / pixels
+    return (loss / batches, squared_error / pixels, *(value / batches for value in extra))
 
 
 def accumulate(totals, loss, prediction, target):
@@ -65,7 +103,8 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
     window = settings.get("grad_accum_steps", 1)
     if window < 1:
         raise ValueError("grad_accum_steps must be positive")
-    totals = torch.zeros(4, device=device, dtype=torch.float64)
+    v2 = cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2"
+    totals = torch.zeros(6 if v2 else 4, device=device, dtype=torch.float64)
     optimizer.zero_grad(set_to_none=True)
     pending = 0
     for index, (images, _) in enumerate(tqdm(loader, disable=not main_rank)):
@@ -74,6 +113,9 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
         loss = compute_loss(outputs, images, criterion, cfg)
         loss.backward()
         accumulate(totals, loss, outputs["output"], outputs.get("target", images))
+        if v2:
+            totals[4] += outputs["relation_loss"].detach()
+            totals[5] += outputs["stage_relation_loss"].detach()
         pending += 1
         if pending == window or index + 1 == len(loader):
             for param in model.parameters():
@@ -132,13 +174,16 @@ def run(cfg, device):
         print("[Loss]", " ".join(f"{key}={name}" for key, name in loss_names(cfg).items()))
     criterion = build_criterion(cfg)
     core = build_model(cfg).to(device)
-    if rank == 0 and cfg.MODEL_CONFIG["training_mode"] == "teacher_student":
+    if rank == 0 and cfg.MODEL_CONFIG["training_mode"] in DISTILLATION_MODES:
         weights = teacher_config(cfg)
         feature_weight = weights.get("feature_distillation_weight", 0.05)
         count = len(core.decoder.teacher_feature_projections) if feature_weight else 0
         print(f"[Distillation] teacher={teacher_model_name(cfg.MODEL_CONFIG)} "
               f"student={cfg.MODEL_CONFIG['model_name']} feature_pairs={count} "
               f"feature_weight={feature_weight} output_weight={weights.get('distillation_loss_weight', 0.05)}")
+        if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2":
+            block = core.decoder.student.interaction
+            print(f"[V2] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)
     if rank == 0:
@@ -152,7 +197,6 @@ def run(cfg, device):
         raise ValueError(f"Unsupported optimizer: {settings['optimizer']}")
     optimizer = torch.optim.AdamW((p for p in core.parameters() if p.requires_grad),
                                   lr=settings["learning_rate"], **settings["optimizer_params"])
-    scheduler = build_scheduler(optimizer, settings)
     if dist.is_initialized():
         model = DDP(core, device_ids=[device.index] if device.type == "cuda" else None)
     else:
@@ -163,11 +207,14 @@ def run(cfg, device):
     if not cfg.dry_run:
         train_loader, valid_loader, _ = get_dataloaders(
             cfg.DATASET_CONFIG, batch // world, settings["num_workers"], distributed=world > 1)
-    start, step, best = 0, 0, float("inf")
-    if settings.get("resume_training"):
-        start, step, best = resume(cfg, core, optimizer, scheduler)
-        if settings.get("reset_scheduler_on_resume"):
-            scheduler = build_scheduler(optimizer, settings)
+    start, step, best, scheduler = prepare_training(cfg, core, optimizer)
+    purge = tensorboard_purge_step(settings, start)
+    if rank == 0:
+        remaining = settings["max_iterations"] - step
+        print(f"[Training] next_epoch={start + 1} | step={step}/{settings['max_iterations']} "
+              f"| remaining_updates={remaining} | lr={optimizer.param_groups[0]['lr']:.10g} "
+              f"| scheduler={type(scheduler).__name__ if scheduler else 'off'} "
+              f"| T_max={getattr(scheduler, 'T_max', None)} | tensorboard_purge_step={purge}")
     if cfg.dry_run:
         return dry_run(cfg, model, criterion, device)
 
@@ -178,7 +225,6 @@ def run(cfg, device):
         root.mkdir(parents=True, exist_ok=True)
         snapshot = root / ("resume_config.py" if settings.get("resume_training") else "config.py")
         save_config(cfg, snapshot)
-        purge = settings.get("tensorboard_purge_step") if settings.get("resume_training") else None
         writer = SummaryWriter(settings["writer_save_path"], purge_step=purge)
 
     try:
@@ -203,6 +249,8 @@ def run(cfg, device):
             best = min(best, val[0])
             if rank == 0:
                 lr = optimizer.param_groups[0]["lr"]
+                if len(train) > 2:
+                    print(f"[V2] relation_mse={train[2]:.6f} stage_relation_mse={train[3]:.6f}")
                 print(f"Epoch {epoch+1} | step={step}/{settings['max_iterations']} | "
                       f"loss={train[0]:.6f} val={val[0]:.6f} MSE={val[1]:.6e} "
                       f"PSNR={psnr(val[1]):.4f} dB LR={lr:.12e}")

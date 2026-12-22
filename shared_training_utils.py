@@ -76,7 +76,7 @@ def psnr(mse):
 
 
 def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, model):
-    train_loss, train_mse = train
+    train_loss, train_mse = train[:2]
     val_loss, val_mse = val
     allocated = reserved = 0
     if device.type == "cuda":
@@ -87,6 +87,9 @@ def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples
         "train/MSE": train_mse, "val/MSE": val_mse,
         "train/PSNR": psnr(train_mse), "val/PSNR": psnr(val_mse),
     }
+    if len(train) > 2:
+        values["train/relation_mse"] = train[2]
+        values["train/stage_relation_mse"] = train[3]
     if settings.get("csv_log_enabled", True):
         path = Path(settings.get("csv_log_path") or
                     Path(settings["checkpoints_weights_save_dir"]) / "training_log.csv")

@@ -50,6 +50,22 @@ def nafnet_stages(net):
     return stages
 
 
+def full_resolution_stage(model):
+    """One spatial feature map for cross-architecture v2 supervision."""
+    if isinstance(model, OfficialRestormer):
+        return model.encoder_level1, model.dim
+    net = model.backbone
+    if hasattr(net, "encoders"):  # NAFNet
+        return net.encoders[0], net.intro.out_channels
+    if hasattr(net, "shallow_feat3"):  # MPRNet, after rejoining the quadrants
+        return net.shallow_feat3, net.shallow_feat3[0].out_channels
+    if hasattr(net, "conv_first"):  # SwinIR
+        return net.conv_first, net.conv_first.out_channels
+    if hasattr(net, "encoder_level1"):  # FFTformer
+        return net.encoder_level1, net.patch_embed.proj.out_channels
+    raise ValueError("No full-resolution feature mapping for this decoder.")
+
+
 class Restormer(nn.Module):
     #! [TEACHER-STUDENT-261106] Begin: Student/teacher wrapper
     def __init__(self, config, *, student=None):
@@ -67,11 +83,18 @@ class Restormer(nn.Module):
         self._teacher_features = {}
         self._feature_hooks = []
         self.teacher_feature_projections = nn.ModuleDict()
-        if student is None and isinstance(self.teacher, OfficialRestormer):
+        match_features = config.get("feature_distillation_weight", 0.05)
+        collect = match_features or config.get("collect_stage_relations", False)
+        if config.get("align_full_resolution"):
+            if not collect:
+                return
+            student_stages = {"full_resolution": full_resolution_stage(self.student)}
+            teacher_stages = {"full_resolution": full_resolution_stage(self.teacher)}
+        elif student is None and isinstance(self.teacher, OfficialRestormer):
             # Preserve the original adapter keys and order for Restormer checkpoints.
             student_stages = restormer_stages(self.student)
             teacher_stages = restormer_stages(self.teacher)
-        elif config.get("teacher_model_name") == "NAFNet" and config.get("feature_distillation_weight", 0.05):
+        elif config.get("teacher_model_name") == "NAFNet" and collect:
             student_stages = nafnet_stages(self.student.backbone)
             teacher_stages = nafnet_stages(self.teacher.backbone)
         else:
@@ -91,7 +114,8 @@ class Restormer(nn.Module):
                     self._make_feature_hook(self._teacher_features, name)
                 )
             )
-            self.teacher_feature_projections[name] = nn.Conv2d(teacher_channels, student_channels, 1)
+            if match_features or "collect_stage_relations" not in config:
+                self.teacher_feature_projections[name] = nn.Conv2d(teacher_channels, student_channels, 1)
 
     @staticmethod
     def _make_feature_hook(storage, name):
@@ -109,11 +133,11 @@ class Restormer(nn.Module):
         teacher_output = self.teacher_output_projection(teacher_output)
         return student_output, teacher_output
 
-    def forward_teacher_student(self, student_input, teacher_input):
+    def forward_teacher_student(self, student_input, teacher_input, **student_kwargs):
         #! [TEACHER-STUDENT-261106] Added: Joint output and feature forward
         self._student_features.clear()
         self._teacher_features.clear()
-        student_output = self.student(student_input)
+        student_output = self.student(student_input, **student_kwargs)
         with torch.set_grad_enabled(torch.is_grad_enabled() and not getattr(self, "fixed_teacher", False)):
             teacher_output = self.teacher(self.teacher_input_projection(teacher_input))
             teacher_output = self.teacher_output_projection(teacher_output)

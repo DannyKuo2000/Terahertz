@@ -3,8 +3,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from experiment import teacher_model_name
+from experiment import DISTILLATION_MODES, teacher_model_name
 from .autoencoder import Autoencoder
+from .latent_interaction import InteractionStudent, interaction_config
 from .opticalSimulation import ONN
 from .RestormerOfficial import Restormer
 from .Restormer261106 import Restormer as TeacherStudentDecoder, build_teacher
@@ -33,16 +34,38 @@ def teacher_config(cfg):
     return cfg.RESTORMER_261106_CONFIG
 
 
-def field_input(encoder, use_energy):
+def sensor_field(encoder):
     for layer in encoder.layers:
         field = getattr(layer, "last_field", None)
         if field is not None:
-            phase = field.angle()
-            magnitude = field.abs()
-            if use_energy:
-                magnitude = magnitude.square()
-            return torch.cat([magnitude, phase.sin(), phase.cos()], dim=1)
+            return field
     raise RuntimeError("Teacher requires an active SensorLayer with last_field.")
+
+
+def field_input(encoder, use_energy):
+    field = sensor_field(encoder)
+    phase = field.angle()
+    magnitude = field.abs()
+    if use_energy:
+        magnitude = magnitude.square()
+    return torch.cat([magnitude, phase.sin(), phase.cos()], dim=1)
+
+
+def build_student(cfg):
+    decoder = build_decoder(cfg)
+    if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2":
+        decoder = InteractionStudent(decoder, interaction_config(cfg))
+    return decoder
+
+
+def crop_sensor(feature, energy):
+    # Backbones center-pad to different multiples (e.g. 8, 16, 32).
+    h, w = energy.shape[-2:]
+    top = (feature.size(-2) - h) // 2
+    left = (feature.size(-1) - w) // 2
+    if min(top, left) < 0:
+        raise ValueError("Full-resolution feature is smaller than the measurement.")
+    return feature[..., top:top+h, left:left+w]
 
 
 def resize_like(image, reference):
@@ -107,7 +130,7 @@ class StudentModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.encoder = ONN(cfg.ENCODER_CONFIG)
-        self.decoder = build_decoder(cfg)
+        self.decoder = build_student(cfg)
 
     def forward(self, x):
         energy = self.encoder(x)
@@ -124,7 +147,17 @@ class TeacherStudentModel(nn.Module):
         student = None
         if cfg.MODEL_CONFIG["model_name"].lower() != "restormer":
             student = build_decoder(cfg)
+        self.v2 = cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2"
+        if self.v2:
+            options = interaction_config(cfg)
+            settings["collect_stage_relations"] = options.stage_relation_weight > 0
+            settings["align_full_resolution"] = (
+                cfg.MODEL_CONFIG["model_name"].lower() != teacher_model_name(cfg.MODEL_CONFIG).lower()
+            )
         self.decoder = TeacherStudentDecoder(settings, student=student)
+        if self.v2:
+            # Register original feature hooks first. The wrapper leaves them on their original stages.
+            self.decoder.student = InteractionStudent(self.decoder.student, options)
         self.teacher_use_energy = settings.get("teacher_use_energy", False)
         self.fixed = cfg.MODEL_CONFIG.get("fixed_teacher_and_onn", False)
         if self.fixed:
@@ -151,14 +184,30 @@ class TeacherStudentModel(nn.Module):
         if not self.training:
             return {"output": self.decoder.student(energy)}
         field = field_input(self.encoder, self.teacher_use_energy)
-        student, teacher, student_feats, teacher_feats = self.decoder.forward_teacher_student(energy, field)
+        kwargs = {"return_relation": True} if self.v2 else {}
+        student, teacher, student_feats, teacher_feats = self.decoder.forward_teacher_student(energy, field, **kwargs)
+        outputs = {}
+        if self.v2:
+            student, relation = student
+            interaction = self.decoder.student.interaction
+            outputs["relation_loss"] = relation.new_zeros(())
+            outputs["stage_relation_loss"] = relation.new_zeros(())
+            if interaction.options.relation_weight:
+                target = interaction.field_target(sensor_field(self.encoder))
+                outputs["relation_loss"] = interaction.relation_loss(relation, target)
+            if interaction.options.stage_relation_weight:
+                outputs["stage_relation_loss"] = interaction.stage_loss(student_feats, teacher_feats, energy.shape[-2:])
         # Detach before projecting: adapters learn, teacher targets do not.
         pairs = {}
         for name, project in self.decoder.teacher_feature_projections.items():
             feature = student_feats[name]
-            aligned = resize_like(project(teacher_feats[name].detach()), feature)
+            target = teacher_feats[name].detach()
+            if name == "full_resolution":
+                feature = crop_sensor(feature, energy)
+                target = crop_sensor(target, energy)
+            aligned = resize_like(project(target), feature)
             pairs[name] = (feature, aligned)
-        return {"output": student, "teacher": resize_like(teacher, x), "features": pairs}
+        return dict(outputs, output=student, teacher=resize_like(teacher, x), features=pairs)
 
 
 # Modes can choose a different inference model without branching in the epoch loop.
@@ -166,6 +215,7 @@ MODELS = {
     "standard": (StandardModel, StandardModel),
     "teacher_only": (TeacherOnlyModel, TeacherOnlyModel),
     "teacher_student": (TeacherStudentModel, StudentModel),
+    "teacher_student_v2": (TeacherStudentModel, StudentModel),
 }
 
 
@@ -176,17 +226,22 @@ def build_model(cfg, *, inference=False):
         raise ValueError(f"Unknown training_mode {mode!r}. Choose from {tuple(MODELS)}")
     if mode != "standard" and cfg.TRAINING_CONFIG.get("use_shift_consistency"):
         raise ValueError("use_shift_consistency is supported in standard mode only.")
-    if mode == "teacher_student" and not inference:
+    if mode in DISTILLATION_MODES and not inference:
         settings = teacher_config(cfg)
         teacher = settings.get("teacher_model_name", "Restormer")
         student = options["model_name"]
         feature_weight = settings.get("feature_distillation_weight", 0.05)
         output_weight = settings.get("distillation_loss_weight", 0.05)
-        if teacher.lower() != student.lower() and (feature_weight != 0 or output_weight <= 0):
+        if mode == "teacher_student_v2":
+            v2 = interaction_config(cfg)
+            weights = (feature_weight, output_weight, v2.relation_weight, v2.stage_relation_weight)
+            if min(weights) < 0 or max(weights) <= 0:
+                raise ValueError("Use nonnegative weights and at least one positive v2 distillation weight.")
+        elif teacher.lower() != student.lower() and (feature_weight != 0 or output_weight <= 0):
             raise ValueError(f"{teacher} teacher and {student} student require "
                              "feature_distillation_weight=0 and distillation_loss_weight>0. "
                              "For NAFNet feature distillation set both model_name and teacher_model_name to NAFNet.")
-        if teacher == "NAFNet" and (min(feature_weight, output_weight) < 0 or max(feature_weight, output_weight) == 0):
+        elif teacher == "NAFNet" and (min(feature_weight, output_weight) < 0 or max(feature_weight, output_weight) == 0):
             raise ValueError("NAFNet distillation weights must be nonnegative with at least one positive weight.")
     train_model, test_model = MODELS[mode]
     return (test_model if inference else train_model)(cfg)

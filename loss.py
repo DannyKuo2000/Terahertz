@@ -1,6 +1,8 @@
 """Mode-specific objectives. Validation always measures the main output."""
 from torch import nn
 
+from experiment import DISTILLATION_MODES
+from model.latent_interaction import interaction_config
 from model.model_factory import teacher_config
 
 
@@ -11,7 +13,7 @@ def loss_names(cfg):
     """Resolve the active mode's criteria, including single-loss archived configs."""
     settings = cfg.TRAINING_CONFIG
     mode = cfg.MODEL_CONFIG["training_mode"]
-    if mode == "teacher_student":
+    if mode in DISTILLATION_MODES:
         keys = ("student_loss", "teacher_loss", "feature_distillation_loss", "output_distillation_loss")
     elif mode == "teacher_only":
         keys = ("teacher_loss",)
@@ -40,7 +42,12 @@ class DistillationCriterion(nn.Module):
 def build_criterion(cfg):
     names = loss_names(cfg)
     if "student_loss" in names:
-        return DistillationCriterion(names)
+        criterion = DistillationCriterion(names)
+        if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2":
+            options = interaction_config(cfg)
+            criterion.relation_weight = options.relation_weight
+            criterion.stage_relation_weight = options.stage_relation_weight
+        return criterion
     return LOSSES[next(iter(names.values()))]()
 
 
@@ -65,10 +72,17 @@ def distillation(outputs, target, criterion, cfg):
     return loss
 
 
+def interaction_distillation(outputs, target, criterion, cfg):
+    return (distillation(outputs, target, criterion, cfg)
+            + criterion.relation_weight * outputs["relation_loss"]
+            + criterion.stage_relation_weight * outputs["stage_relation_loss"])
+
+
 OBJECTIVES = {
     "standard": reconstruction,
     "teacher_only": reconstruction,
     "teacher_student": distillation,
+    "teacher_student_v2": interaction_distillation,
 }
 
 

@@ -9,12 +9,11 @@ from contextlib import ExitStack, nullcontext
 import numpy as np
 import torch
 
-from checkpoints import resume
 from dataset import get_dataloaders
 from experiment import load_config
 from loss import build_criterion
 from model.model_factory import build_model
-from train import build_scheduler, train_epoch
+from train import prepare_training, train_epoch
 
 
 def grad_norm(module):
@@ -41,14 +40,9 @@ def trace(cfg, steps, seed, stream):
     criterion = build_criterion(cfg)
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad),
                                   lr=settings["learning_rate"], **settings["optimizer_params"])
-    scheduler = build_scheduler(optimizer, settings)
     loader, _, _ = get_dataloaders(cfg.DATASET_CONFIG, settings["global_batch_size"],
                                    settings["num_workers"], distributed=False)
-    step = 0
-    if settings.get("resume_training"):
-        _, step, _ = resume(cfg, model, optimizer, scheduler)
-        if settings.get("reset_scheduler_on_resume"):
-            scheduler = build_scheduler(optimizer, settings)
+    _, step, _, scheduler = prepare_training(cfg, model, optimizer)
 
     # Read detached metrics from the real training loop before each update.
     metrics = {}

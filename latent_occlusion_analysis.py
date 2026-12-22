@@ -28,6 +28,7 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
+from experiment import DISTILLATION_MODES
 from latent_occlusion_diagnostics import Diagnostics, export_diagnostics
 
 ROOT = Path(__file__).resolve().parent
@@ -144,8 +145,13 @@ class ModelAdapter(torch.nn.Module):
             )
             self.output_projection = torch.nn.Conv2d(3, settings["out_channels"], 1)
         self.decoder_config = settings
-        module = importlib.import_module(model_spec.get("decoder_module", "model.RestormerOfficial"))
-        self.decoder = getattr(module, model_spec.get("decoder_class", "Restormer"))(settings)
+        mode = getattr(config, "MODEL_CONFIG", {}).get("training_mode")
+        if kind == "student" and mode in DISTILLATION_MODES and "decoder_module" not in model_spec:
+            from model.model_factory import build_student
+            self.decoder = build_student(config)
+        else:
+            module = importlib.import_module(model_spec.get("decoder_module", "model.RestormerOfficial"))
+            self.decoder = getattr(module, model_spec.get("decoder_class", "Restormer"))(settings)
         self.latent_kind = "complex_sensor_field" if kind == "teacher" else "camera_energy"
         self.to(device)
         # Full training checkpoints contain Python/NumPy RNG state: trusted files only.
