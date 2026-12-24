@@ -56,6 +56,26 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(restored.MODEL_CONFIG, cfg.MODEL_CONFIG)
         self.assertEqual(restored.TESTING_CONFIG, cfg.TESTING_CONFIG)
 
+    def test_server_config_without_decoder_settings(self):
+        import runpy
+        from model.model_factory import build_decoder
+
+        path = self.root / "server.py"
+        snapshot = self.root / "saved.py"
+        for name, count in (("concertormer", 460187), ("aclnet", 460316)):
+            with self.subTest(name=name):
+                path.write_text(f"MODEL_CONFIG = dict(model_name={name!r}, training_mode='standard')\n",
+                                encoding="utf-8")
+                cfg = load_config(path)
+                net = build_decoder(cfg)
+                self.assertEqual(sum(p.numel() for p in net.parameters() if p.requires_grad), count)
+                save_config(cfg, snapshot)
+                key = name.upper() + "_CONFIG"
+                self.assertEqual(runpy.run_path(str(snapshot))[key], getattr(cfg, key))
+                path.write_text(path.read_text(encoding="utf-8") + f"{key} = dict(custom=True)\n",
+                                encoding="utf-8")
+                self.assertEqual(getattr(load_config(path), key), dict(custom=True))
+
     def test_standard_models(self):
         for name in ("Restormer", "NAFNet", "SwinIR", "MPRNet", "FFTformer", "Concertormer", "ACLNet"):
             with self.subTest(name=name):

@@ -8,6 +8,19 @@ from types import SimpleNamespace
 DISTILLATION_MODES = ("teacher_student", "teacher_student_v2")
 
 
+def concertormer_defaults():
+    return dict(width=8, ffn_expansion_factor=2, middle_blk_num=2, middle_heads=4,
+                enc_blk_nums=[2, 1, 1], enc_heads=[1, 2, 2], dec_blk_nums=[1, 1, 1], dec_heads=[2, 2, 1])
+
+
+def aclnet_defaults():
+    return dict(base_channel=12, num_res=[3, 2, 4])
+
+
+# Older server configs may name these decoders without defining their settings.
+DECODER_DEFAULTS = {"CONCERTORMER_CONFIG": concertormer_defaults, "ACLNET_CONFIG": aclnet_defaults}
+
+
 def teacher_model_name(options):
     # Archived configs without this option always used a Restormer teacher.
     name = options.get("teacher_model_name", "Restormer").lower()
@@ -52,6 +65,9 @@ def load_config(path="config.py", *, force_mode=None):
     module = runpy.run_path(str(path))
     cfg = SimpleNamespace(**{k: v for k, v in module.items() if k.isupper()})
     cfg.source = path
+    for key, defaults in DECODER_DEFAULTS.items():
+        if not hasattr(cfg, key):
+            setattr(cfg, key, defaults())
     if not hasattr(cfg, "MODEL_CONFIG"):
         # Some standard archives also contain a dormant 261106 settings block.
         mode = "standard"
@@ -78,6 +94,10 @@ def save_config(cfg, path):
     if cfg.source.resolve() == path.resolve():
         return
     source = cfg.source.read_text(encoding="utf-8-sig")
+    # Pin resolved sizes so a later change in defaults cannot change a saved run.
+    key = cfg.MODEL_CONFIG["model_name"].upper() + "_CONFIG"
+    if key in DECODER_DEFAULTS:
+        source += f"\n{key} = {getattr(cfg, key)!r}\n"
     if cfg.mode_override:
         source += f"\nMODEL_CONFIG = {cfg.MODEL_CONFIG!r}\n"
         source += "TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)\n"

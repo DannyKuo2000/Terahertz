@@ -10,11 +10,11 @@
 | Patch size | 128 → 384 | 256 | 128 | 256 | 256 |
 | Progressive learning | ✅ | ❌ | ❌ | ❌ | ❌ |
 '''
-from experiment import run_name, run_paths
+from experiment import aclnet_defaults, concertormer_defaults, run_name, run_paths
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
-    "model_name": "MPRNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
+    "model_name": "MPRNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer | Concertormer | ACLNet
     "training_mode": "teacher_student_v2",  # standard | teacher_only | teacher_student | teacher_student_v2
     "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
@@ -42,6 +42,8 @@ NAFNET_CONFIG = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_b
 SWINIR_CONFIG = dict(img_size=104, window_size=8, embed_dim=64, depths=[2] * 4, num_heads=[4] * 4, mlp_ratio=2)
 MPRNET_CONFIG = dict(n_feat=20, scale_unetfeats=4, scale_orsnetfeats=8, num_cab=2)
 FFTFORMER_CONFIG = dict(dim=12, num_blocks=[2, 2, 3], num_refinement_blocks=4)
+CONCERTORMER_CONFIG = concertormer_defaults()
+ACLNET_CONFIG = aclnet_defaults()
 
 # --------------------------------------------------
 # Real Dataset Configuration
