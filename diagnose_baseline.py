@@ -99,7 +99,8 @@ def trace(cfg, steps, seed, stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.py")
-    parser.add_argument("--model", choices=["MPRNet", "NAFNet"], help="Override model for a fresh comparison")
+    parser.add_argument("--model", choices=["MPRNet", "NAFNet", "Concertormer", "ACLNet"],
+                        help="Override model for a fresh comparison")
     parser.add_argument("--steps", type=int, default=20, help="Maximum updates, capped at one epoch")
     parser.add_argument("--batch-size", type=int, help="Default is the config's global batch size")
     parser.add_argument("--seed", type=int, default=42)

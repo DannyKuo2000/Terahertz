@@ -57,7 +57,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(restored.TESTING_CONFIG, cfg.TESTING_CONFIG)
 
     def test_standard_models(self):
-        for name in ("Restormer", "NAFNet", "SwinIR", "MPRNet", "FFTformer"):
+        for name in ("Restormer", "NAFNet", "SwinIR", "MPRNet", "FFTformer", "Concertormer", "ACLNet"):
             with self.subTest(name=name):
                 self.cfg.MODEL_CONFIG.update(model_name=name)
                 model = self.model()
@@ -67,6 +67,23 @@ class ExperimentTests(unittest.TestCase):
                 self.assertTrue(torch.isfinite(loss))
                 self.assertEqual(outputs["output"].shape, self.images.shape)
                 self.assertTrue(all(p.grad is not None for p in model.parameters() if p.requires_grad))
+
+    @torch.no_grad()
+    def test_recent_decoders_padding_and_reload(self):
+        from model.model_factory import build_decoder
+
+        for name in ("Concertormer", "ACLNet"):
+            with self.subTest(name=name):
+                self.cfg.MODEL_CONFIG.update(model_name=name)
+                decoder = build_decoder(self.cfg).eval()
+                # Swap axes without changing the number of attention windows.
+                for h, w in ((61, 110), (110, 61), (3, 3)):
+                    x = torch.rand(1, 1, h, w)
+                    y = decoder(x)
+                    self.assertEqual(y.shape, x.shape)
+                    fresh = build_decoder(self.cfg).eval()
+                    fresh.load_state_dict(decoder.state_dict())
+                    torch.testing.assert_close(fresh(x), y)
 
     def test_frozen_teacher_and_resume(self):
         self.check_frozen_teacher_and_resume(8)
@@ -137,9 +154,14 @@ class ExperimentTests(unittest.TestCase):
                     resume(cfg, restored, optimizer, scheduler)
 
     def test_joint_v2_cross_architecture(self):
+        del self.cfg.V2_CONFIG  # A server config can opt in with just the mode.
+        for name in ("MPRNet", "Concertormer", "ACLNet"):
+            with self.subTest(name=name):
+                self.check_joint_v2_cross_architecture(name)
+
+    def check_joint_v2_cross_architecture(self, name):
         cfg = self.cfg
-        cfg.MODEL_CONFIG.update(model_name="MPRNet", training_mode="teacher_student_v2")
-        del cfg.V2_CONFIG  # A server config can opt in with just the mode.
+        cfg.MODEL_CONFIG.update(model_name=name, training_mode="teacher_student_v2")
         model = self.model()
         outputs = model(self.images)
         self.assertEqual(list(outputs["features"]), ["full_resolution"])

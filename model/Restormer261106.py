@@ -55,8 +55,10 @@ def full_resolution_stage(model):
     if isinstance(model, OfficialRestormer):
         return model.encoder_level1, model.dim
     net = model.backbone
-    if hasattr(net, "encoders"):  # NAFNet
+    if hasattr(net, "encoders"):  # NAFNet or Concertormer
         return net.encoders[0], net.intro.out_channels
+    if hasattr(net, "DEM"):  # ACLNet, after restoring the spatial layout
+        return net.DEM[0], net.base_channel
     if hasattr(net, "shallow_feat3"):  # MPRNet, after rejoining the quadrants
         return net.shallow_feat3, net.shallow_feat3[0].out_channels
     if hasattr(net, "conv_first"):  # SwinIR

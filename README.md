@@ -31,7 +31,7 @@ Terahertz/
 ├── model/
 │   ├── model_factory.py       # Mode-specific models for training and inference
 │   ├── opticalSimulation.py   # Optical encoder
-│   └── baselines/             # NAFNet, SwinIR, MPRNet and FFTformer
+│   └── baselines/             # NAFNet, SwinIR, MPRNet, FFTformer, Concertormer and ACLNet
 ├── loss.py                    # Reconstruction and distillation objectives
 ├── dataset.py                 # Dataset loading and splits
 ├── train.py                   # Shared training loop

@@ -1,6 +1,14 @@
 # THz 影像復原 baseline
 
-這裡收錄四個官方專案的 PyTorch 模型架構、必要的輔助程式和授權檔。未下載訓練框架、資料集或預訓練權重。各模型從隨機權重開始訓練。
+這裡收錄六個官方專案的 PyTorch 模型架構、必要的輔助程式和授權檔。各模型從隨機權重開始訓練。
+
+## 近期主會模型怎麼選
+
+建議先跑 **Concertormer、NAFNet、Restormer**，再加入 **ACLNet** 比較全圖線性注意力。以下是原論文的自然影像去模糊結果。THz 實驗用的是縮小版，評估時請另外報告相同資料切分、ONN 設定、loss、有效 batch、更新次數下的 PSNR、SSIM，以及實測耗時和峰值顯存。
+
+- [Concertormer，ICCV 2025，表 1](https://openaccess.thecvf.com/content/ICCV2025/papers/Kuo_Efficient_Concertormer_for_Image_Deblurring_and_Beyond_ICCV_2025_paper.pdf#page=6) 的注意力同時處理區域內和跨區域資訊。GoPro 上 Concertormer、FFTformer、NAFNet 分別為 34.42、34.21、33.71 dB。HIDE 上分別為 32.12、31.62、31.32 dB。後續的[古文字影像復原研究，CVPR 2026 Findings](https://openaccess.thecvf.com/content/CVPR2026F/papers/Ruan_LWTformer_A_Detail-Aware_Learnable_Wavelet-Transformer_for_Ancient_Chinese_Character_Image_CVPRF_2026_paper.pdf#page=6) 也將 Concertormer 納入比較。
+- [ACL，CVPR 2025，表 3](https://openaccess.thecvf.com/content/CVPR2025/papers/Gu_ACL_Activating_Capability_of_Linear_Attention_for_Image_Restoration_CVPR_2025_paper.pdf#page=7) 在 GoPro 報告 33.25 dB、4.6M 參數。選它是為了測試線性注意力搭配多尺度細節增強，100×100 不需要補邊。程式沿用官方倉庫名稱 `ACLNet`。
+- [CVPR 2026 的影像復原研究](https://openaccess.thecvf.com/content/CVPR2026/papers/Ryou_Beyond_the_Ground_Truth_Enhanced_Supervision_for_Image_Restoration_CVPR_2026_paper.pdf#page=5) 仍將 NAFNet 用於 GoPro 和 SIDD 比較，可作為卷積架構的參考。
 
 ## 快速使用
 
@@ -10,7 +18,7 @@
 import torch
 from model.baselines import build_baseline
 
-decoder = build_baseline("nafnet")  # 也可填 swinir、mprnet、fftformer
+decoder = build_baseline("Concertormer")  # 也可填 ACLNet、NAFNet、SwinIR、MPRNet、FFTformer
 y = decoder(torch.rand(1, 1, 100, 100))
 assert y.shape == (1, 1, 100, 100)
 
@@ -18,7 +26,7 @@ assert y.shape == (1, 1, 100, 100)
 field_decoder = build_baseline("swinir", inp_channels=3, out_channels=1)
 ```
 
-執行 `python -m model.baselines.smoke_test` 可在 CPU 上檢查四個模型的單通道和三通道輸入、輸出尺寸及梯度。
+執行 `python -m model.baselines.smoke_test` 可在 CPU 上檢查六個模型的單通道和三通道輸入、輸出尺寸及梯度。
 
 ## 和現有 Restormer 比較
 
@@ -31,16 +39,18 @@ field_decoder = build_baseline("swinir", inp_channels=3, out_channels=1)
 | SwinIR | 461,089 | 104×104 | 位移視窗注意力，使用等解析度分支 |
 | MPRNet | 460,689 | 104×104 | 多階段漸進復原，採用 Denoising 版本 |
 | FFTformer | 458,492 | 128×128 | 頻域注意力與去模糊 |
+| Concertormer | 460,187 | 128×128 | 區域內與跨區域的空間及通道注意力 |
+| ACLNet | 460,316 | 100×100 | 線性注意力與多尺度細節增強 |
 
 `build_baseline` 會依架構需求在影像兩側補邊，運算後裁回輸入尺寸。預設使用鏡射補邊，極小影像改用邊界複製。輸入、輸出通道數不同時，最後以 1×1 卷積投影。三通道光場的投影已包含在 decoder 內。
 
 ## 從 config.py 切換訓練與測試
 
-在專案根目錄編輯 [config.py](../../config.py) 頂部的 `MODEL_CONFIG`。例如跑 NAFNet 時使用這組值。
+在專案根目錄編輯 [config.py](../../config.py) 頂部的 `MODEL_CONFIG`。首次跑新模型記得在 `TRAINING_CONFIG` 設 `"resume_training": False`，避免尋找尚未建立的 checkpoint。下例可將 `Concertormer` 換成 `ACLNet`。
 
 ```python
 MODEL_CONFIG = {
-    "model_name": "NAFNet",
+    "model_name": "Concertormer",
     "training_mode": "standard",
     "fixed_teacher_and_onn": False,
     "experiment_name": "ONN8LBlock_compare_v1",
@@ -53,16 +63,16 @@ python train.py
 python test.py
 ```
 
-第一行用一張合成影像驗證 ONN、decoder、loss 和梯度，不更新權重，也不寫入實驗目錄。第二行正式訓練，第三行讀取同組實驗的 `best_model.pth`。正式訓練需要專案的資料集及 TensorBoard。四個 baseline 的寬度與深度由檔案頂部的四組設定控制，Restormer 使用 `RESTORMER_CONFIG`。
+第一行用一張合成影像驗證 ONN、decoder、loss 和梯度，不更新權重，也不寫入實驗目錄。第二行正式訓練，第三行讀取同組實驗的 `best_model.pth`。正式訓練需要專案的資料集及 TensorBoard。新模型的寬度與深度由 `CONCERTORMER_CONFIG` 和 `ACLNET_CONFIG` 控制。ACLNet 包含 BatchNorm，實驗記錄請保留每張 GPU 的實際 batch size，梯度累積不會合併 BatchNorm 的統計量。
 
 | training_mode | model_name | fixed_teacher_and_onn | 訓練與測試 |
 | --- | --- | --- | --- |
-| `standard` | Restormer、NAFNet、SwinIR、MPRNet、FFTformer | False | 一般 ONN 與單一 decoder，可開啟 latent 平移訓練 |
+| `standard` | Restormer、NAFNet、SwinIR、MPRNet、FFTformer、Concertormer、ACLNet | False | 一般 ONN 與單一 decoder，可開啟 latent 平移訓練 |
 | `teacher_only` | Restormer、NAFNet | False | 以三通道光場訓練 ONN 和 Teacher，測試 Teacher |
 | `teacher_student` | Restormer、NAFNet | False | 同架構時可聯合訓練 ONN、Student、Teacher 和特徵投影層，測試 Student |
 | `teacher_student` | Restormer、NAFNet | True | 讀取 Teacher-only 權重並凍結 ONN 與 Teacher，更新 Student 和特徵投影層 |
 | `teacher_student` | 任一跨架構配對 | 皆可 | Restormer 或 NAFNet Teacher 搭配輸出蒸餾，需調整下方兩個權重 |
-| [`teacher_student_v2`](../teacher_student_v2.md) | 五種 Student | 皆可 | 強度圖區塊互動、光場與各階段關係蒸餾，跨架構對齊一組全解析度特徵 |
+| [`teacher_student_v2`](../teacher_student_v2.md) | 七種 Student | 皆可 | 強度圖區塊互動、光場與各階段關係蒸餾，跨架構對齊一組全解析度特徵 |
 
 ### Teacher 設定與兩階段訓練
 
@@ -125,11 +135,13 @@ python train.py --config-name Restormer_ONN8LBlock_v16 --dry-run
 - 加入一般 decoder 時，擴充 [build_decoder](../model_factory.py) 與模型參數即可。加入新的訓練策略時，在同一檔的 `MODELS` 登記訓練及推論類別，並在 [loss.py](../../loss.py) 的 `OBJECTIVES` 登記 loss 函式。模型回傳的 `output` 是驗證及測試用的重建影像，其他欄位可交給各自的 loss 使用。特殊權重拆分規則集中在 [checkpoints.py](../../checkpoints.py)。
 - 回歸測試可執行 `python -m unittest discover -s tests -p test_experiments.py`。
 
-## 檢查 MPRNet 與 NAFNet 的 loss
+## 快速檢查訓練 loss
 
-在專案根目錄執行以下指令。兩次皆從頭訓練，固定 NumPy 與 PyTorch 初始種子，使用同一資料切分及順序，每次更新前寫入一列。只建立指定的新 CSV，不覆寫現有權重或紀錄。
+在專案根目錄執行以下指令。指定 `--model` 即從頭訓練，固定 NumPy 與 PyTorch 初始種子，使用同一資料切分及順序，每次更新前寫入一列。省略 `--csv` 時印在終端機，指定時只建立新的 CSV，不覆寫現有權重或紀錄。少量更新只能檢查流程和數值穩定性。
 
 ```bash
+python diagnose_baseline.py --model Concertormer --steps 3 --batch-size 2
+python diagnose_baseline.py --model ACLNet --steps 3 --batch-size 2
 python diagnose_baseline.py --model MPRNet --steps 300 --csv mprnet_trace.csv
 python diagnose_baseline.py --model NAFNet --steps 300 --csv nafnet_trace.csv
 ```
@@ -140,7 +152,14 @@ python diagnose_baseline.py --model NAFNet --steps 300 --csv nafnet_trace.csv
 
 ## 官方來源與本地變更
 
-連結固定到下載版本。可從 `model.baselines` 直接匯入 `NAFNet`、`SwinIR`、`MPRNet`、`fftformer` 以自訂寬度和深度。直接建立類別時須自行處理尺寸和輸出格式。
+連結固定到下載版本。可從 `model.baselines` 直接匯入 `NAFNet`、`SwinIR`、`MPRNet`、`fftformer`、`Concertormer`、`ACLNet` 以自訂寬度和深度。直接建立類別時須自行處理尺寸和輸出格式。
+
+兩個新模型均保留多尺度輸入，移除只供輔助監督的低解析度輸出頭，沿用本專案的最終影像 loss。論文中請標示「約 0.46M 參數的 THz 改版」，避免與論文原尺寸或官方權重混淆。
+
+- [Concertormer](https://github.com/setsunil/Concertormer/blob/94269c556277805051644343e3a2cc76c4cd7aaf/basicsr/models/archs/Concertormer_arch.py) · [授權](concertormer/LICENSE)
+  共用 NAFNet 的 LayerNorm2d，保留整張圖推論，依高寬快取位移視窗遮罩。V2 取第一層 encoder 輸出。
+- [ACLNet](https://github.com/ClimBin/ACLNet/tree/905f6d04530d8b6ca4b5a962ef59fd5f3ea8c6b1/models) · [授權](aclnet/LICENSE)
+  讓輸入通道和寬度可調，改用 PyTorch 初始化及 torchvision 的 StochasticDepth，省略未使用的模組。V2 取第一個細節增強模組 `DEM[0]` 的輸出。
 
 - [NAFNet](https://github.com/megvii-research/NAFNet/tree/2b4af71ebe098a92a75910c233a3965a3e93ede4/basicsr/models/archs) · [授權](nafnet/LICENSE)  
   保留 `NAFNet_arch.py`、`local_arch.py` 與 `arch_util.py` 內的 LayerNorm 實作。改用相對匯入和 `ctx.saved_tensors`。

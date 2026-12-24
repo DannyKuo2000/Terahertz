@@ -24,6 +24,6 @@ def check(name, channels):
 if __name__ == "__main__":
     torch.manual_seed(0)
     torch.set_num_threads(min(4, torch.get_num_threads()))
-    for name in ("NAFNet", "SwinIR", "MPRNet", "FFTformer"):
+    for name in ("NAFNet", "SwinIR", "MPRNet", "FFTformer", "Concertormer", "ACLNet"):
         for channels in (1, 3):
             check(name, channels)
