@@ -14,10 +14,10 @@ from experiment import aclnet_defaults, concertormer_defaults, run_name, run_pat
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
-    "model_name": "MPRNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer | Concertormer | ACLNet
-    "training_mode": "teacher_student_v2",  # standard | teacher_only | teacher_student | teacher_student_v2
+    "model_name": "ACLNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer | Concertormer | ACLNet
+    "training_mode": "standard",  # standard | teacher_only | teacher_student | teacher_student_v2 | teacher_student_v3
     "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
-    "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
+    "fixed_teacher_and_onn": False,    # 蒸餾模式共用，第二階段才開啟
     "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
 }
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
@@ -36,6 +36,10 @@ V2_CONFIG = {
     "relation_weight": 0.01,       # 設 0 取消複數光場關係監督
     "stage_relation_weight": 0.005, # 設 0 取消各層的區塊關係蒸餾
 }
+
+# teacher_student_v3 僅用於 NAFNet Student。最後一層 decoder 蒸餾後才融合，沿用 V1 loss。
+V3_CONFIG = dict(grid=10, patch_size=10, dim=32, center_strength=1.0, center_sigma=0.45,
+                 local_sigma=1.5, global_mix=0.5, temperature=0.5)
 
 # 各 baseline 的灰階 decoder 約 46 萬個可訓練參數。
 NAFNET_CONFIG = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_blk_nums=[1, 2, 1, 1])
@@ -474,7 +478,7 @@ TRAINING_CONFIG = {
     "scheduler_type": "CosineAnnealingLR",
     "scheduler_params": {
         "T_max": "auto",  # 新訓練用 max_iterations，重啟用 max_iterations - global_step。手動指定可填 250_000
-        "eta_min": 1e-8,  # original eta_min: 1e-6,
+        "eta_min": 1e-6,  # original eta_min: 1e-6,
     },
 
     # standard 模式的 latent 平移訓練

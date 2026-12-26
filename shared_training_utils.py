@@ -109,6 +109,9 @@ def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples
         values.update({"gpu/memory_allocated_mb": allocated, "gpu/memory_reserved_mb": reserved})
     decoder = getattr(model, "decoder", None)
     decoder = getattr(decoder, "student", decoder)
+    gate = getattr(getattr(decoder, "interaction", None), "gamma", None)
+    if gate is not None:
+        values["v3/gamma_abs_mean"] = gate.detach().abs().mean().item()
     for i, gamma in enumerate(getattr(decoder, "refinement_recovery_gammas", ())):
         values[f"hf_recovery/gamma_{i+1}"] = gamma.item()
     for key, value in values.items():

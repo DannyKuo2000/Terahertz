@@ -24,7 +24,7 @@ class _RestorationDecoder(nn.Module):
             else nn.Conv2d(in_channels, out_channels, 1)
         )
 
-    def forward(self, x):
+    def forward(self, x, *, ending_residual=None):
         h, w = x.shape[-2:]
         dh = max(-h % self.multiple, self.min_size - h)
         dw = max(-w % self.multiple, self.min_size - w)
@@ -33,7 +33,12 @@ class _RestorationDecoder(nn.Module):
             pad = (left, dw - left, top, dh - top)
             mode = "reflect" if dw - left < w and dh - top < h else "replicate"
             x = F.pad(x, pad, mode=mode)
-        y = self.backbone(x)
+            if ending_residual is not None:
+                ending_residual = F.pad(ending_residual, pad, mode=mode)
+        if ending_residual is None:
+            y = self.backbone(x)
+        else:
+            y = self.backbone(x, ending_residual=ending_residual)
         if isinstance(y, list):  # MPRNet returns stages 3, 2, 1.
             y = y[0]
         return self.projection(y[..., top:top + h, left:left + w])

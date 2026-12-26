@@ -1,6 +1,8 @@
 """Run with python -m unittest discover -s tests -p test_experiments.py."""
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 import torch
@@ -37,12 +39,13 @@ class ExperimentTests(unittest.TestCase):
         directories = set()
         for mode, fixed in [("standard", False), ("teacher_only", False),
                             ("teacher_student", False), ("teacher_student", True),
-                            ("teacher_student_v2", False), ("teacher_student_v2", True)]:
+                            ("teacher_student_v2", False), ("teacher_student_v2", True),
+                            ("teacher_student_v3", False), ("teacher_student_v3", True)]:
             options = dict(self.cfg.MODEL_CONFIG, training_mode=mode, fixed_teacher_and_onn=fixed)
             training, testing = run_paths(options)
             self.assertEqual(training["checkpoints_weights_save_dir"], testing["weight_save_dir"])
             directories.add(testing["weight_save_dir"])
-        self.assertEqual(len(directories), 6)
+        self.assertEqual(len(directories), 8)
         options = dict(self.cfg.MODEL_CONFIG, model_name="NAFNet", training_mode="teacher_student")
         legacy = dict(options)
         del legacy["teacher_model_name"]
@@ -116,6 +119,10 @@ class ExperimentTests(unittest.TestCase):
         self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
         self.check_frozen_teacher_and_resume(9, "teacher_student_v2")
 
+    def test_frozen_nafnet_v3_and_resume(self):
+        self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        self.check_frozen_teacher_and_resume(9, "teacher_student_v3")
+
     def check_frozen_teacher_and_resume(self, stage_count, mode="teacher_student"):
         cfg = self.cfg
         cfg.MODEL_CONFIG.update(training_mode="teacher_only")
@@ -158,7 +165,7 @@ class ExperimentTests(unittest.TestCase):
             expected = model.eval()(self.images)["output"]
             torch.testing.assert_close(restored.eval()(self.images)["output"], expected)
             torch.testing.assert_close(student.eval()(self.images)["output"], expected)
-            if mode == "teacher_student_v2":
+            if mode in ("teacher_student_v2", "teacher_student_v3"):
                 from latent_occlusion_analysis import ModelAdapter
                 path = self.root / "last_checkpoint.pth"
                 adapter = ModelAdapter(cfg, path, self.device, {"model_type": "student"})
@@ -167,11 +174,77 @@ class ExperimentTests(unittest.TestCase):
                 decoder = load_intensity_decoder(cfg, path, self.device)
                 self.assertFalse(hasattr(decoder, "encoder"))
                 torch.testing.assert_close(decoder(intensity), expected)
-                cfg.V2_CONFIG["center_strength"] = 2.0
-                with self.assertRaisesRegex(ValueError, "V2_CONFIG"):
+                key = "V3_CONFIG" if mode == "teacher_student_v3" else "V2_CONFIG"
+                getattr(cfg, key)["center_strength"] = 2.0
+                with self.assertRaisesRegex(ValueError, key):
                     load_intensity_decoder(cfg, path)
-                with self.assertRaisesRegex(ValueError, "V2_CONFIG"):
+                with self.assertRaisesRegex(ValueError, key):
                     resume(cfg, restored, optimizer, scheduler)
+
+    def test_v3_late_fusion_preserves_v1_distillation(self):
+        cfg = load_config("config_lists/NAFNet_V3_config.py")
+        torch.manual_seed(42)
+        model = build_model(cfg).to(self.device)
+        student = model.decoder.student
+        branch = student.interaction
+        self.assertFalse(hasattr(model.decoder.teacher, "interaction"))
+        self.assertEqual(branch.gamma.count_nonzero(), 0)
+        self.assertGreater(branch.readout.weight.norm(), 0)
+
+        # Use the same optical phase initialization (NumPy) and shared torch weights.
+        original = load_config("config_lists/NAFNet_V3_config.py")
+        original.MODEL_CONFIG["training_mode"] = "teacher_student"
+        torch.manual_seed(42)
+        v1 = build_model(original).to(self.device)
+        v1.encoder.load_state_dict(model.encoder.state_dict())
+        with torch.no_grad():
+            reference = v1(self.images)
+            expected = compute_loss(reference, self.images, build_criterion(original), original)
+        outputs = model(self.images)
+        self.assertEqual(outputs.keys(), reference.keys())
+        self.assertEqual(len(outputs["features"]), 9)
+        torch.testing.assert_close(outputs["output"], reference["output"])
+        torch.testing.assert_close(outputs["teacher"], reference["teacher"])
+        loss = compute_loss(outputs, self.images, build_criterion(cfg), cfg)
+        torch.testing.assert_close(loss, expected)
+        loss.backward()
+        self.assertGreater(branch.gamma.grad.norm(), 0)
+        self.assertEqual(branch.readout.weight.grad.count_nonzero(), 0)
+        self.assertTrue(all(p.grad is not None and p.grad.isfinite().all()
+                            for p in model.parameters() if p.requires_grad))
+
+        # Change only gamma. Neither the nine captured tensors nor their targets may change.
+        with torch.no_grad():
+            branch.gamma.fill_(0.1)
+        model.zero_grad(set_to_none=True)
+        fused = model(self.images)
+        self.assertGreater((fused["output"] - reference["output"]).abs().max(), 0)
+        for name, pair in fused["features"].items():
+            torch.testing.assert_close(pair, reference["features"][name])
+        compute_loss(fused, self.images, build_criterion(cfg), cfg).backward()
+        for p in (branch.readout.weight, branch.query.weight, branch.value.weight):
+            self.assertGreater(p.grad.norm(), 0)
+
+        # Zeroing the final convolution leaves exactly the untouched global skip.
+        with torch.no_grad():
+            ending = student.decoder.backbone.ending
+            ending.weight.zero_()
+            ending.bias.zero_()
+            x = torch.rand(2, 1, 97, 103, device=self.device)
+            torch.testing.assert_close(student(x), x, rtol=0, atol=0)
+
+    def test_v3_requires_nafnet_and_has_independent_defaults(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(training_mode="teacher_student_v3")
+        with self.assertRaisesRegex(ValueError, "NAFNet Student"):
+            self.model(inference=True)
+        cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        cfg.NAFNET_CONFIG.update(width=4)
+        del cfg.V3_CONFIG
+        cfg.V2_CONFIG.update(dim=16)
+        branch = self.model(inference=True).decoder.interaction
+        self.assertEqual(branch.options.dim, 32)
+        self.assertEqual(branch.gamma.shape, (1, 4, 1, 1))
 
     def test_joint_v2_cross_architecture(self):
         del self.cfg.V2_CONFIG  # A server config can opt in with just the mode.
@@ -213,6 +286,26 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(stats[2], 0)
         self.assertGreater(stats[3], 0)
         self.assertTrue(torch.isfinite(torch.tensor(stats)).all())
+
+    def test_progress_psnr_uses_running_pixel_mse(self):
+        class ZeroModel(torch.nn.Linear):
+            def forward(self, x):
+                return {"output": super().forward(x)}
+
+        model = ZeroModel(1, 1, bias=False)
+        torch.nn.init.zeros_(model.weight)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0)
+        # Uneven batches, L1 loss and an iteration cap. The final batch must be skipped.
+        loader = [(torch.tensor([[0.5], [0.5]]), None), (torch.ones(1, 1), None)] * 2
+        self.cfg.TRAINING_CONFIG.update(grad_accum_steps=2, max_iterations=11)
+        stream = io.StringIO()
+        with redirect_stderr(stream):
+            stats, step = train_epoch(self.cfg, model, loader, build_criterion(self.cfg),
+                                      optimizer, None, torch.device("cpu"), 10, True)
+        self.assertEqual(step, 11)
+        self.assertEqual(stats[1], 0.5)
+        self.assertIn("2/2", stream.getvalue())
+        self.assertIn("train_PSNR=3.01 dB", stream.getvalue())
 
     def test_nafnet_feature_distillation(self):
         cfg = self.cfg

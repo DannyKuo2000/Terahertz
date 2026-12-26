@@ -73,6 +73,7 @@ python test.py
 | `teacher_student` | Restormer、NAFNet | True | 讀取 Teacher-only 權重並凍結 ONN 與 Teacher，更新 Student 和特徵投影層 |
 | `teacher_student` | 任一跨架構配對 | 皆可 | Restormer 或 NAFNet Teacher 搭配輸出蒸餾，需調整下方兩個權重 |
 | [`teacher_student_v2`](../teacher_student_v2.md) | 七種 Student | 皆可 | 強度圖區塊互動、光場與各階段關係蒸餾，跨架構對齊一組全解析度特徵 |
+| [`teacher_student_v3`](../teacher_student_v3.md) | NAFNet Student | 皆可 | 保留 V1 蒸餾，於最後一層 decoder 後逐通道融合 LIM 特徵。可直接使用 `--config-name NAFNet_V3` |
 
 ### Teacher 設定與兩階段訓練
 

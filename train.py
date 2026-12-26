@@ -106,30 +106,47 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
     v2 = cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2"
     totals = torch.zeros(6 if v2 else 4, device=device, dtype=torch.float64)
     optimizer.zero_grad(set_to_none=True)
+    batches = min(len(loader), (settings["max_iterations"] - step) * window)
     pending = 0
-    for index, (images, _) in enumerate(tqdm(loader, disable=not main_rank)):
-        images = images.to(device)
-        outputs = model(images)
-        loss = compute_loss(outputs, images, criterion, cfg)
-        loss.backward()
-        accumulate(totals, loss, outputs["output"], outputs.get("target", images))
-        if v2:
-            totals[4] += outputs["relation_loss"].detach()
-            totals[5] += outputs["stage_relation_loss"].detach()
-        pending += 1
-        if pending == window or index + 1 == len(loader):
-            for param in model.parameters():
-                if param.grad is not None:
-                    param.grad.div_(pending)
-            optimizer.step()
-            step += 1
-            if scheduler is not None and not isinstance(scheduler, ReduceLROnPlateau):
-                scheduler.step()
-            optimizer.zero_grad(set_to_none=True)
-            pending = 0
-            if step >= settings["max_iterations"]:
+    with tqdm(total=batches, disable=not main_rank) as progress:
+        for batch, (images, _) in enumerate(loader, 1):
+            images = images.to(device)
+            outputs = model(images)
+            loss = compute_loss(outputs, images, criterion, cfg)
+            loss.backward()
+            accumulate(totals, loss, outputs["output"], outputs.get("target", images))
+            if v2:
+                totals[4] += outputs["relation_loss"].detach()
+                totals[5] += outputs["stage_relation_loss"].detach()
+            pending += 1
+            if pending == window or batch == batches:
+                for param in model.parameters():
+                    if param.grad is not None:
+                        param.grad.div_(pending)
+                optimizer.step()
+                step += 1
+                if scheduler is not None and not isinstance(scheduler, ReduceLROnPlateau):
+                    scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+                pending = 0
+
+            if batch == batches:  # Use the existing epoch reduction for the final display.
                 break
-    return summarize(totals), step
+            # Reuse pixel totals. Read back only at display intervals, on rank zero.
+            if batch == 1 or batch % 20 == 0:
+                counts = totals[2:4]
+                if dist.is_initialized():
+                    counts = counts.clone()  # all_reduce is in-place; keep local totals intact.
+                    dist.all_reduce(counts)
+                if main_rank:
+                    error, pixels = counts.tolist()
+                    progress.set_postfix_str(f"train_PSNR={psnr(error / pixels):.2f} dB", refresh=False)
+            progress.update()
+        stats = summarize(totals)
+        if main_rank:
+            progress.set_postfix_str(f"train_PSNR={psnr(stats[1]):.2f} dB", refresh=False)
+        progress.update()
+    return stats, step
 
 
 @torch.no_grad()
@@ -181,9 +198,10 @@ def run(cfg, device):
         print(f"[Distillation] teacher={teacher_model_name(cfg.MODEL_CONFIG)} "
               f"student={cfg.MODEL_CONFIG['model_name']} feature_pairs={count} "
               f"feature_weight={feature_weight} output_weight={weights.get('distillation_loss_weight', 0.05)}")
-        if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2":
+        if cfg.MODEL_CONFIG["training_mode"] in ("teacher_student_v2", "teacher_student_v3"):
             block = core.decoder.student.interaction
-            print(f"[V2] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
+            version = "V2" if core.v2 else "V3"
+            print(f"[{version}] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)
     if rank == 0:
@@ -253,7 +271,7 @@ def run(cfg, device):
                     print(f"[V2] relation_mse={train[2]:.6f} stage_relation_mse={train[3]:.6f}")
                 print(f"Epoch {epoch+1} | step={step}/{settings['max_iterations']} | "
                       f"loss={train[0]:.6f} val={val[0]:.6f} MSE={val[1]:.6e} "
-                      f"PSNR={psnr(val[1]):.4f} dB LR={lr:.12e}")
+                      f"train_PSNR={psnr(train[1]):.4f} dB val_PSNR={psnr(val[1]):.4f} dB LR={lr:.12e}")
                 log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, core)
                 save_epoch(cfg, core, optimizer, scheduler, epoch, step, val[0], best, improved)
     finally:

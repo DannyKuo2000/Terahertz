@@ -83,6 +83,7 @@ OBJECTIVES = {
     "teacher_only": reconstruction,
     "teacher_student": distillation,
     "teacher_student_v2": interaction_distillation,
+    "teacher_student_v3": distillation,
 }
 
 

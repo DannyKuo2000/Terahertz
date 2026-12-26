@@ -130,7 +130,7 @@ class NAFNet(nn.Module):
 
         self.padder_size = 2 ** len(self.encoders)
 
-    def forward(self, inp):
+    def forward(self, inp, *, ending_residual=None):
         B, C, H, W = inp.shape
         inp = self.check_image_size(inp)
 
@@ -150,6 +150,11 @@ class NAFNet(nn.Module):
             x = x + enc_skip
             x = decoder(x)
 
+        if ending_residual is not None:
+            # V3: preserve the last decoder's pre-fusion feature for distillation.
+            if ending_residual.shape != x.shape:
+                raise ValueError("The interaction branch must match the final NAFNet decoder features.")
+            x = x + ending_residual
         x = self.ending(x)
         x = x + inp
 

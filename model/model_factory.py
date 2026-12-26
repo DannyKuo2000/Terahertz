@@ -5,7 +5,7 @@ from torch.nn import functional as F
 
 from experiment import DISTILLATION_MODES, teacher_model_name
 from .autoencoder import Autoencoder
-from .latent_interaction import InteractionStudent, interaction_config
+from .latent_interaction import InteractionStudent, LateFusionStudent, interaction_config, v3_config
 from .opticalSimulation import ONN
 from .RestormerOfficial import Restormer
 from .Restormer261106 import Restormer as TeacherStudentDecoder, build_teacher
@@ -51,11 +51,19 @@ def field_input(encoder, use_energy):
     return torch.cat([magnitude, phase.sin(), phase.cos()], dim=1)
 
 
-def build_student(cfg):
-    decoder = build_decoder(cfg)
-    if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2":
-        decoder = InteractionStudent(decoder, interaction_config(cfg))
+def wrap_student(cfg, decoder):
+    mode = cfg.MODEL_CONFIG["training_mode"]
+    if mode == "teacher_student_v2":
+        return InteractionStudent(decoder, interaction_config(cfg))
+    if mode == "teacher_student_v3":
+        if cfg.MODEL_CONFIG["model_name"].lower() != "nafnet":
+            raise ValueError("teacher_student_v3 requires a NAFNet Student (model_name='NAFNet').")
+        return LateFusionStudent(decoder, v3_config(cfg))
     return decoder
+
+
+def build_student(cfg):
+    return wrap_student(cfg, build_decoder(cfg))
 
 
 def crop_sensor(feature, energy):
@@ -155,9 +163,8 @@ class TeacherStudentModel(nn.Module):
                 cfg.MODEL_CONFIG["model_name"].lower() != teacher_model_name(cfg.MODEL_CONFIG).lower()
             )
         self.decoder = TeacherStudentDecoder(settings, student=student)
-        if self.v2:
-            # Register original feature hooks first. The wrapper leaves them on their original stages.
-            self.decoder.student = InteractionStudent(self.decoder.student, options)
+        # Install the branch after V1's feature hooks and all shared parameters are initialized.
+        self.decoder.student = wrap_student(cfg, self.decoder.student)
         self.teacher_use_energy = settings.get("teacher_use_energy", False)
         self.fixed = cfg.MODEL_CONFIG.get("fixed_teacher_and_onn", False)
         if self.fixed:
@@ -216,6 +223,7 @@ MODELS = {
     "teacher_only": (TeacherOnlyModel, TeacherOnlyModel),
     "teacher_student": (TeacherStudentModel, StudentModel),
     "teacher_student_v2": (TeacherStudentModel, StudentModel),
+    "teacher_student_v3": (TeacherStudentModel, StudentModel),
 }
 
 

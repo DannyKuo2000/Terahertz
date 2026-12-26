@@ -1,4 +1,4 @@
-"""Intensity-only student with phase-guided patch interactions during training."""
+"""Patch interactions for V2 intensity correction and V3 late feature fusion."""
 import math
 from dataclasses import dataclass
 
@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 
 @dataclass(frozen=True)
-class InteractionConfig:
+class PatchConfig:
     grid: int = 10
     patch_size: int = 10
     dim: int = 32
@@ -17,27 +17,39 @@ class InteractionConfig:
     local_sigma: float = 1.5
     global_mix: float = 0.5
     temperature: float = 0.5
-    residual_scale: float = 0.25
-    relation_weight: float = 0.01
-    stage_relation_weight: float = 0.005
 
     def __post_init__(self):
         for key in ("grid", "patch_size", "dim"):
             value = getattr(self, key)
             if not isinstance(value, int) or value < 2:
-                raise ValueError(f"V2_CONFIG.{key} must be an integer >= 2.")
+                raise ValueError(f"Interaction {key} must be an integer >= 2.")
         if not all(math.isfinite(v) for v in vars(self).values()):
-            raise ValueError("V2_CONFIG values must be finite.")
+            raise ValueError("Interaction settings must be finite.")
         if self.center_sigma <= 0 or self.local_sigma <= 0 or self.temperature < 0.05:
             raise ValueError("Use positive spatial sigmas and temperature >= 0.05.")
-        strengths = (self.center_strength, self.residual_scale, self.relation_weight, self.stage_relation_weight)
-        if not 0 <= self.global_mix <= 1 or min(strengths) < 0:
-            raise ValueError("Use global_mix in [0, 1] and nonnegative center, residual and loss weights.")
+        if not 0 <= self.global_mix <= 1 or self.center_strength < 0:
+            raise ValueError("Use global_mix in [0, 1] and nonnegative center strength.")
+
+
+@dataclass(frozen=True)
+class InteractionConfig(PatchConfig):
+    residual_scale: float = 0.25
+    relation_weight: float = 0.01
+    stage_relation_weight: float = 0.005
+
+    def __post_init__(self):
+        super().__post_init__()
+        if min(self.residual_scale, self.relation_weight, self.stage_relation_weight) < 0:
+            raise ValueError("Use nonnegative V2 residual and loss weights.")
 
 
 def interaction_config(cfg):
     # Server configs created before v2 only need the new mode name.
     return InteractionConfig(**getattr(cfg, "V2_CONFIG", {}))
+
+
+def v3_config(cfg):
+    return PatchConfig(**getattr(cfg, "V3_CONFIG", {}))
 
 
 def spatial_prior(options):
@@ -56,7 +68,7 @@ def spatial_prior(options):
     return prior / prior.sum()
 
 
-class LatentInteraction(nn.Module):
+class PatchInteraction(nn.Module):
     """Learn signed patch affinities and use them to modulate within-patch detail."""
     def __init__(self, options):
         super().__init__()
@@ -66,9 +78,6 @@ class LatentInteraction(nn.Module):
         self.embed = nn.Sequential(nn.Linear(area, dim), nn.LayerNorm(dim), nn.GELU())
         self.query = nn.Linear(dim, dim, bias=False)
         self.value = nn.Linear(dim, dim)
-        self.readout = nn.Linear(dim, area, bias=False)
-        # The first forward exactly preserves the original camera signal.
-        nn.init.zeros_(self.readout.weight)
 
     def patches(self, x):
         # Keep pixel offsets within a patch. No padding from the decoder enters the grid.
@@ -81,6 +90,35 @@ class LatentInteraction(nn.Module):
     def correlation(tokens):
         unit = F.normalize(tokens.float(), dim=-1, eps=1e-6)
         return unit @ unit.transpose(1, 2)
+
+    def interact(self, energy):
+        if energy.ndim != 4 or energy.shape[1] != 1:
+            raise ValueError("Latent interaction expects [B, 1, H, W] camera intensity.")
+        # Always form tokens from the unpadded sensor image, never from decoder padding.
+        scale = (energy.float().square().mean((2, 3), keepdim=True) + 1e-12).sqrt()
+        patches = self.patches(energy / scale).squeeze(2)
+        tokens = self.embed(patches - patches.mean(-1, keepdim=True))
+        relation = self.correlation(self.query(tokens))
+        weights = self.prior * torch.exp(relation / self.options.temperature)
+        weights = weights / weights.sum(-1, keepdim=True)
+        values = self.value(tokens)
+        return values * (weights @ values), relation, scale
+
+    def to_sensor(self, response, size):
+        opt = self.options
+        grid = response.transpose(1, 2).reshape(response.size(0), -1, opt.grid, opt.grid)
+        result = F.pixel_shuffle(grid, opt.patch_size)
+        if result.shape[-2:] != size:
+            result = F.interpolate(result, size=size, mode="bilinear", align_corners=False)
+        return result
+
+
+class LatentInteraction(PatchInteraction):
+    """V2: predict a scalar intensity residual and supervise the patch relations."""
+    def __init__(self, options):
+        super().__init__(options)
+        self.readout = nn.Linear(options.dim, options.patch_size ** 2, bias=False)
+        nn.init.zeros_(self.readout.weight)
 
     @torch.no_grad()
     def field_target(self, field):
@@ -122,25 +160,11 @@ class LatentInteraction(nn.Module):
         return torch.stack(losses).mean()
 
     def forward(self, energy):
-        if energy.ndim != 4 or energy.shape[1] != 1:
-            raise ValueError("Latent interaction expects [B, 1, H, W] camera intensity.")
-        opt = self.options
-        # Normalize the interaction branch only. Optical power can vary across images.
-        scale = (energy.float().square().mean((2, 3), keepdim=True) + 1e-12).sqrt()
-        patches = self.patches(energy / scale).squeeze(2)
-        tokens = self.embed(patches - patches.mean(-1, keepdim=True))
-        relation = self.correlation(self.query(tokens))
-        weights = self.prior * torch.exp(relation / opt.temperature)
-        weights = weights / weights.sum(-1, keepdim=True)
-        values = self.value(tokens)
-        # Multiplicative interaction between each patch and its non-self context.
-        response = self.readout(values * (weights @ values)).tanh()
+        context, relation, scale = self.interact(energy)
+        response = self.readout(context).tanh()
         response = response - response.mean(-1, keepdim=True)
-        grid = response.transpose(1, 2).reshape(energy.size(0), -1, opt.grid, opt.grid)
-        residual = F.pixel_shuffle(grid, opt.patch_size)
-        if residual.shape[-2:] != energy.shape[-2:]:
-            residual = F.interpolate(residual, size=energy.shape[-2:], mode="bilinear", align_corners=False)
-        return energy + opt.residual_scale * scale * residual, relation
+        residual = self.to_sensor(response, energy.shape[-2:])
+        return energy + self.options.residual_scale * scale * residual, relation
 
 
 class InteractionStudent(nn.Module):
@@ -156,3 +180,28 @@ class InteractionStudent(nn.Module):
         adapted, relation = self.interaction(energy)
         output = self.decoder(adapted)
         return (output, relation) if return_relation else output
+
+
+class FeatureInteraction(PatchInteraction):
+    """V3: project each patch directly to the last decoder's feature channels."""
+    def __init__(self, options, channels):
+        super().__init__(options)
+        # Only the gate starts at zero. A zero readout too would block both gradients.
+        self.readout = nn.Linear(options.dim, channels * options.patch_size ** 2, bias=False)
+        self.gamma = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def forward(self, energy):
+        context, _, _ = self.interact(energy)
+        features = self.to_sensor(self.readout(context).tanh(), energy.shape[-2:])
+        return self.gamma * features
+
+
+class LateFusionStudent(nn.Module):
+    """Keep the original intensity in both NAFNet's input and its global skip."""
+    def __init__(self, decoder, options):
+        super().__init__()
+        self.decoder = decoder
+        self.interaction = FeatureInteraction(options, decoder.backbone.ending.in_channels)
+
+    def forward(self, energy):
+        return self.decoder(energy, ending_residual=self.interaction(energy))
