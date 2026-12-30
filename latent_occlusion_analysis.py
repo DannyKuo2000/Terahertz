@@ -88,7 +88,7 @@ def write_csv(path, rows):
 
 
 def strict_load(module, state, label):
-    if not state:
+    if not state and module.state_dict():
         raise ValueError(f"No {label} weights found in checkpoint.")
     try:
         module.load_state_dict(state, strict=True)
@@ -133,7 +133,11 @@ class ModelAdapter(torch.nn.Module):
         if kind == "teacher" and hasattr(config, "TEACHER_ONLY_CONFIG"):
             key = "TEACHER_ONLY_CONFIG"
         key = model_spec.get("decoder_config_key", key)
-        settings = copy.deepcopy(getattr(config, key))
+        if key == "RESTORMER_261106_CONFIG" and not hasattr(config, key) and hasattr(config, "TEACHER_CONFIG"):
+            from model.model_factory import teacher_config
+            settings = copy.deepcopy(teacher_config(config))
+        else:
+            settings = copy.deepcopy(getattr(config, key))
         self.teacher_use_energy = settings.get("teacher_use_energy", False)
         if kind == "teacher":
             settings.update(

@@ -24,7 +24,7 @@ class _RestorationDecoder(nn.Module):
             else nn.Conv2d(in_channels, out_channels, 1)
         )
 
-    def forward(self, x, *, ending_residual=None):
+    def forward(self, x, *, ending_residual=None, e4_transform=None):
         h, w = x.shape[-2:]
         dh = max(-h % self.multiple, self.min_size - h)
         dw = max(-w % self.multiple, self.min_size - w)
@@ -35,7 +35,9 @@ class _RestorationDecoder(nn.Module):
             x = F.pad(x, pad, mode=mode)
             if ending_residual is not None:
                 ending_residual = F.pad(ending_residual, pad, mode=mode)
-        if ending_residual is None:
+        if e4_transform is not None:
+            y = self.backbone(x, e4_transform=e4_transform)
+        elif ending_residual is None:
             y = self.backbone(x)
         else:
             y = self.backbone(x, ending_residual=ending_residual)

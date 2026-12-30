@@ -7,7 +7,7 @@ from shared_training_utils import capture_rng_state, restore_training_state
 import torch
 
 from experiment import DISTILLATION_MODES, teacher_model_name
-from model.latent_interaction import interaction_config, v3_config
+from model.latent_interaction import interaction_config, v3_config, v4_config
 from loss import loss_names
 from model.model_factory import build_student, teacher_config
 
@@ -39,7 +39,8 @@ def load_student_checkpoint(checkpoint, encoder, decoder):
             for key, value in state.items()
             if key.startswith("encoder.")
         }
-        if not encoder_state:
+        # Optical chains without material layers can have no parameters or persistent buffers.
+        if not encoder_state and encoder.state_dict():
             raise KeyError("No encoder.* parameters found in model_state_dict")
         encoder.load_state_dict(encoder_state, strict=True)
     else:
@@ -66,9 +67,10 @@ def load_student_checkpoint(checkpoint, encoder, decoder):
         student_state = {key[len("student."):]: value for key, value in student_state.items()
                          if key.startswith("student.")}
     student = getattr(decoder, "student", decoder)
-    if "v3_config" in checkpoint and hasattr(student, "interaction"):
-        if checkpoint["v3_config"] != vars(student.interaction.options):
-            raise ValueError("Checkpoint V3_CONFIG does not match the selected decoder.")
+    for key in ("v3_config", "v4_config"):
+        if key in checkpoint and hasattr(student, "interaction"):
+            if checkpoint[key] != vars(student.interaction.options):
+                raise ValueError(f"Checkpoint {key.upper()} does not match the selected decoder.")
     if "v2_config" in checkpoint and hasattr(student, "interaction"):
         options = vars(student.interaction.options)
         for key, value in checkpoint["v2_config"].items():
@@ -159,6 +161,8 @@ def resume(cfg, model, optimizer, scheduler):
         raise ValueError("Checkpoint V2_CONFIG does not match this experiment.")
     if mode == "teacher_student_v3" and checkpoint.get("v3_config") != vars(v3_config(cfg)):
         raise ValueError("Checkpoint V3_CONFIG does not match this experiment.")
+    if mode == "teacher_student_v4" and checkpoint.get("v4_config") != vars(v4_config(cfg)):
+        raise ValueError("Checkpoint V4_CONFIG does not match this experiment.")
     if previous and (mode in DISTILLATION_MODES or mode == "teacher_only"):
         if teacher_model_name(previous) != teacher_model_name(cfg.MODEL_CONFIG):
             raise ValueError("Checkpoint teacher_model_name does not match the selected experiment")
@@ -194,6 +198,8 @@ def save_epoch(cfg, model, optimizer, scheduler, epoch, step, val_loss, best_los
         checkpoint["v2_config"] = vars(interaction_config(cfg))
     if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v3":
         checkpoint["v3_config"] = vars(v3_config(cfg))
+    if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v4":
+        checkpoint["v4_config"] = vars(v4_config(cfg))
     if scheduler is not None:
         checkpoint["scheduler_state_dict"] = scheduler.state_dict()
     if improved:

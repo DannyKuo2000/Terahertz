@@ -10,15 +10,15 @@
 | Patch size | 128 → 384 | 256 | 128 | 256 | 256 |
 | Progressive learning | ✅ | ❌ | ❌ | ❌ | ❌ |
 '''
-from experiment import aclnet_defaults, concertormer_defaults, run_name, run_paths
+from experiment import run_name, run_paths
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
-    "model_name": "ACLNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer | Concertormer | ACLNet
-    "training_mode": "standard",  # standard | teacher_only | teacher_student | teacher_student_v2 | teacher_student_v3
+    "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
+    "training_mode": "standard",  # standard | teacher_only | teacher_student | teacher_student_v2
     "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
-    "fixed_teacher_and_onn": False,    # 蒸餾模式共用，第二階段才開啟
-    "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
+    "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
+    "experiment_name": "v1",  # 同模型重跑新實驗請改版本
 }
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
 
@@ -37,17 +37,11 @@ V2_CONFIG = {
     "stage_relation_weight": 0.005, # 設 0 取消各層的區塊關係蒸餾
 }
 
-# teacher_student_v3 僅用於 NAFNet Student。最後一層 decoder 蒸餾後才融合，沿用 V1 loss。
-V3_CONFIG = dict(grid=10, patch_size=10, dim=32, center_strength=1.0, center_sigma=0.45,
-                 local_sigma=1.5, global_mix=0.5, temperature=0.5)
-
 # 各 baseline 的灰階 decoder 約 46 萬個可訓練參數。
 NAFNET_CONFIG = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_blk_nums=[1, 2, 1, 1])
 SWINIR_CONFIG = dict(img_size=104, window_size=8, embed_dim=64, depths=[2] * 4, num_heads=[4] * 4, mlp_ratio=2)
 MPRNET_CONFIG = dict(n_feat=20, scale_unetfeats=4, scale_orsnetfeats=8, num_cab=2)
 FFTFORMER_CONFIG = dict(dim=12, num_blocks=[2, 2, 3], num_refinement_blocks=4)
-CONCERTORMER_CONFIG = concertormer_defaults()
-ACLNET_CONFIG = aclnet_defaults()
 
 # --------------------------------------------------
 # Real Dataset Configuration
@@ -135,44 +129,56 @@ ENCODER_CONFIG = {
     #====== DiffractiveLayer ======
     # Ordered propagation segments between optical elements
     "diffractive_configs": [
+        # {
+        #     "name": "ObjectToMaterial1",
+        #     "z": 0.06,                  # distance (m)
+        #     "dx": 0.00025,           # spatial resolution (m)
+        #     "num_size": 384,           # size of each layer
+        #     "frequency": 0.2004e12,     
+        #     "refractive_index": 1,      # refractive index
+        #     "pad_factor": 1,
+        #     "window": "hann",
+        #     "mask_evanescent": False,
+        #     "reverse_z": False,
+        # },
+        # {
+        #     "name": "Material1ToMaterial2",
+        #     "z": 0.06,                  # distance (m)
+        #     "dx": 0.00025,           # spatial resolution (m)
+        #     "num_size": 384,           # size of each layer
+        #     "frequency": 0.2004e12,     
+        #     "refractive_index": 1,      # refractive index
+        #     "pad_factor": 1,
+        #     "window": "hann",
+        #     "mask_evanescent": False,
+        #     "reverse_z": False,
+        # },
+        # {
+        #     "name": "Material2ToMaterial3",
+        #     "z": 0.06,                  # distance (m)
+        #     "dx": 0.00025,           # spatial resolution (m)
+        #     "num_size": 384,           # size of each layer
+        #     "frequency": 0.2004e12,     
+        #     "refractive_index": 1,      # refractive index
+        #     "pad_factor": 1,
+        #     "window": "hann",
+        #     "mask_evanescent": False,
+        #     "reverse_z": False,
+        # },
+        # {
+        #     "name": "Material3ToLens1",
+        #     "z": 0.306,                  # distance (m)
+        #     "dx": 0.00025,           # spatial resolution (m)
+        #     "num_size": 384,           # size of each layer
+        #     "frequency": 0.2004e12,     
+        #     "refractive_index": 1,      # refractive index
+        #     "pad_factor": 1,
+        #     "window": "hann",
+        #     "mask_evanescent": False,
+        #     "reverse_z": False,
+        # },
         {
-            "name": "ObjectToMaterial1",
-            "z": 0.06,                  # distance (m)
-            "dx": 0.00025,           # spatial resolution (m)
-            "num_size": 384,           # size of each layer
-            "frequency": 0.2004e12,     
-            "refractive_index": 1,      # refractive index
-            "pad_factor": 1,
-            "window": "hann",
-            "mask_evanescent": False,
-            "reverse_z": False,
-        },
-        {
-            "name": "Material1ToMaterial2",
-            "z": 0.06,                  # distance (m)
-            "dx": 0.00025,           # spatial resolution (m)
-            "num_size": 384,           # size of each layer
-            "frequency": 0.2004e12,     
-            "refractive_index": 1,      # refractive index
-            "pad_factor": 1,
-            "window": "hann",
-            "mask_evanescent": False,
-            "reverse_z": False,
-        },
-        {
-            "name": "Material2ToMaterial3",
-            "z": 0.06,                  # distance (m)
-            "dx": 0.00025,           # spatial resolution (m)
-            "num_size": 384,           # size of each layer
-            "frequency": 0.2004e12,     
-            "refractive_index": 1,      # refractive index
-            "pad_factor": 1,
-            "window": "hann",
-            "mask_evanescent": False,
-            "reverse_z": False,
-        },
-        {
-            "name": "Material3ToLens1",
+            "name": "ObjectToLens1",
             "z": 0.306,                  # distance (m)
             "dx": 0.00025,           # spatial resolution (m)
             "num_size": 384,           # size of each layer
@@ -211,27 +217,27 @@ ENCODER_CONFIG = {
     
     #====== MaterialLayer ======
     "material_configs": [
-        {
-            "name": "Material1",
-            "num_size": 128*3,  # number of (ONN neurons * block_size)
-            "block_size": (3, 3),  # simulation range of one ONN neuron
-            "return_phases": False,  # Switch: return phases for manufacture loss calculation
-            "attach_after_diffractive_index": 0,  # Insert after diffractive layer 0 (object -> material1)
-        },
-        {
-            "name": "Material2",
-            "num_size": 128*3,
-            "block_size": (3, 3),
-            "return_phases": False,
-            "attach_after_diffractive_index": 1,  # Insert after diffractive layer 1 (material1 -> material2)
-        },
-        {
-            "name": "Material3",
-            "num_size": 128*3,
-            "block_size": (3, 3),
-            "return_phases": False,
-            "attach_after_diffractive_index": 2,  # Insert after diffractive layer 2 (material2 -> material3)
-        },
+        # {
+        #     "name": "Material1",
+        #     "num_size": 128*3,  # number of (ONN neurons * block_size)
+        #     "block_size": (3, 3),  # simulation range of one ONN neuron
+        #     "return_phases": False,  # Switch: return phases for manufacture loss calculation
+        #     "attach_after_diffractive_index": 0,  # Insert after diffractive layer 0 (object -> material1)
+        # },
+        # {
+        #     "name": "Material2",
+        #     "num_size": 128*3,
+        #     "block_size": (3, 3),
+        #     "return_phases": False,
+        #     "attach_after_diffractive_index": 1,  # Insert after diffractive layer 1 (material1 -> material2)
+        # },
+        # {
+        #     "name": "Material3",
+        #     "num_size": 128*3,
+        #     "block_size": (3, 3),
+        #     "return_phases": False,
+        #     "attach_after_diffractive_index": 2,  # Insert after diffractive layer 2 (material2 -> material3)
+        # },
     ],
 
     # ====== Virtual CNN layer ======
@@ -327,26 +333,26 @@ ENCODER_CONFIG = {
 # This chain controls the execution order of the optical simulation.
 # You can reorder, insert, or remove layers here without changing model code.
 OPTICAL_CHAIN = [
-    # {"type": "source", "name": "SourceLayer"},
-    # {"type": "diffractive", "name": "ObjectToLens1", "index": 0},
-    # {"type": "lens", "name": "Lens1", "index": 0},
-    # {"type": "diffractive", "name": "Lens1ToLens2", "index": 1},
-    # {"type": "lens", "name": "Lens2", "index": 1},
-    # {"type": "diffractive", "name": "Lens2ToCamera", "index": 2},
-    # {"type": "sensor", "name": "SensorLayer"},
     {"type": "source", "name": "SourceLayer"},
-    {"type": "diffractive", "name": "ObjectToMaterial1", "index": 0},
-    {"type": "material", "name": "Material1", "index": 0},
-    {"type": "diffractive", "name": "Material1ToMaterial2", "index": 1},
-    {"type": "material", "name": "Material2", "index": 1},
-    {"type": "diffractive", "name": "Material2ToMaterial3", "index": 2},
-    {"type": "material", "name": "Material3", "index": 2},
-    {"type": "diffractive", "name": "Material3ToLens1", "index": 3},
+    {"type": "diffractive", "name": "ObjectToLens1", "index": 0},
     {"type": "lens", "name": "Lens1", "index": 0},
-    {"type": "diffractive", "name": "Lens1ToLens2", "index": 4},
+    {"type": "diffractive", "name": "Lens1ToLens2", "index": 1},
     {"type": "lens", "name": "Lens2", "index": 1},
-    {"type": "diffractive", "name": "Lens2ToCamera", "index": 5},
+    {"type": "diffractive", "name": "Lens2ToCamera", "index": 2},
     {"type": "sensor", "name": "SensorLayer"},
+    # {"type": "source", "name": "SourceLayer"},
+    # {"type": "diffractive", "name": "ObjectToMaterial1", "index": 0},
+    # {"type": "material", "name": "Material1", "index": 0},
+    # {"type": "diffractive", "name": "Material1ToMaterial2", "index": 1},
+    # {"type": "material", "name": "Material2", "index": 1},
+    # {"type": "diffractive", "name": "Material2ToMaterial3", "index": 2},
+    # {"type": "material", "name": "Material3", "index": 2},
+    # {"type": "diffractive", "name": "Material3ToLens1", "index": 3},
+    # {"type": "lens", "name": "Lens1", "index": 0},
+    # {"type": "diffractive", "name": "Lens1ToLens2", "index": 4},
+    # {"type": "lens", "name": "Lens2", "index": 1},
+    # {"type": "diffractive", "name": "Lens2ToCamera", "index": 5},
+    # {"type": "sensor", "name": "SensorLayer"},
 ]
 ENCODER_CONFIG["OPTICAL_CHAIN"] = OPTICAL_CHAIN  #! Make the declarative chain available to ONN(config=ENCODER_CONFIG).
 
@@ -438,25 +444,25 @@ TRAINING_CONFIG = {
     # 一般中斷後繼續：只改 resume_training=True，保留下面四個預設值即可。
     # 保留原實驗再重跑：改 experiment_name，指定原 checkpoint，保持模型、Teacher、訓練及凍結模式一致。
     "resume_training": False,  # True 自動讀取已完成的 epoch、更新次數及 optimizer 狀態
-    "resume_checkpoint_path": "last",  # "last" 最新、"best" 最佳（皆為本實驗），也可填 .pth 路徑
-    # "resume_checkpoint_path": "NAFNet_teacher_student_NAFNetTeacher_ONN_v1/checkpoints/epoch336_loss0.0010_20261222_045451.pth",  # 取代上一行，可省略 ./checkpoints_weights/
-    "reset_scheduler_on_resume": False,  # False 接續原排程，True 用剩餘步數重啟 cosine（T_max="auto"）
+    "resume_checkpoint_path": "best",  # "last" 最新、"best" 最佳（皆為本實驗），也可填 .pth 路徑
+    # "resume_checkpoint_path": "./checkpoints_weights/NAFNet_teacher_student_NAFNetTeacher_ONN_v1/checkpoints/epoch336_loss0.0010_20261222_045451.pth",  # 取代上一行，可省略 ./checkpoints_weights/
+    "reset_scheduler_on_resume": True,  # False 接續原排程，True 用剩餘步數重啟 cosine（T_max="auto"）
     "resume_learning_rate": None,  # None 沿用 checkpoint 的 LR。指定新值可填 3e-4 或 (200 / 40)**0.5 * 3e-4
     "tensorboard_purge_step": "auto",  # 舊實驗自動隱藏重跑區段，新實驗不清理。None 關閉，336 從第 337 輪起隱藏
     # purge 只影響 TensorBoard，CSV 仍會追加。啟動前用 python train.py --dry-run 核對續訓進度。
 
     # === Parallel ===
-    "distributed": False,  #!
+    "distributed": True,  #!
     "ddp_store_path": None,  # 預設 torchrun。Windows 可填所有 rank 共用的全新暫存檔路徑。
-    "num_workers": 0,  # using 0 in single GPU
+    "num_workers": 3,  # using 0 in single GPU
     
     # === Memory and Time Optimization ===
     "grad_accum_steps": 1,  # number of mini batches  #!
     
     # === Training hyperparameters ===
-    "global_batch_size": 40,  #!
+    "global_batch_size": 200,  #!
     "epochs": 5000,
-    "max_iterations": 1_500_000,  # 累計更新上限（含已跑步數）。例如總共跑 500K 就填 500_000
+    "max_iterations": 500_000,  # 累計更新上限（含已跑步數）。例如總共跑 500K 就填 500_000
 
     # Loss 可選 "L1" 或 "MSE"。standard 使用 loss，舊設定缺少下列欄位時也沿用 loss。
     "loss": "L1",
@@ -467,7 +473,7 @@ TRAINING_CONFIG = {
 
     # Optimizer
     "optimizer": "AdamW",
-    "learning_rate": 3e-4,  # original learning rate: 3e-4
+    "learning_rate": (200 / 40)**0.5 * 3e-4,  # original learning rate: 3e-4
     "optimizer_params": {  # params for AdamW
         "betas": (0.9, 0.999),
         "weight_decay": 1e-4,

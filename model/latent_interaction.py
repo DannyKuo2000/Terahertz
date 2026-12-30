@@ -1,6 +1,7 @@
-"""Patch interactions for V2 intensity correction and V3 late feature fusion."""
+"""Patch interactions for V2 intensity correction, V3 late fusion and V4 encoder fusion."""
 import math
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 from torch import nn
@@ -50,6 +51,25 @@ def interaction_config(cfg):
 
 def v3_config(cfg):
     return PatchConfig(**getattr(cfg, "V3_CONFIG", {}))
+
+
+@dataclass(frozen=True)
+class V4Config(PatchConfig):
+    grid: int = 14
+    patch_size: int = 8
+    local_sigma: float = 1.875  # same 15-pixel spatial scale as V3
+    optical_mix: float = 0.5
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.patch_size != 8 or self.grid % 2:
+            raise ValueError("V4 E4 requires patch_size=8 and an even grid for the fourth downsampling.")
+        if not 0 <= self.optical_mix <= 1:
+            raise ValueError("V4 optical_mix must be in [0, 1].")
+
+
+def v4_config(cfg):
+    return V4Config(**getattr(cfg, "V4_CONFIG", {}))
 
 
 def spatial_prior(options):
@@ -184,6 +204,8 @@ class InteractionStudent(nn.Module):
 
 class FeatureInteraction(PatchInteraction):
     """V3: project each patch directly to the last decoder's feature channels."""
+    version = "v3"
+
     def __init__(self, options, channels):
         super().__init__(options)
         # Only the gate starts at zero. A zero readout too would block both gradients.
@@ -205,3 +227,69 @@ class LateFusionStudent(nn.Module):
 
     def forward(self, energy):
         return self.decoder(energy, ending_residual=self.interaction(energy))
+
+
+class EncoderInteraction(nn.Module):
+    """V4: distribute E4 values using sensor and feature affinities on the same grid."""
+    version = "v4"
+
+    def __init__(self, options, channels):
+        super().__init__()
+        self.options = options
+        self.register_buffer("prior", spatial_prior(options), persistent=False)
+        self.optical = nn.Linear(options.patch_size ** 2, options.dim, bias=False)
+        self.feature = nn.Linear(channels, options.dim, bias=False)
+        self.value = nn.Linear(channels, options.dim, bias=False)
+        self.out = nn.Linear(options.dim, channels, bias=False)
+        self.gamma = nn.Parameter(torch.zeros(channels))
+
+    def sensor_tokens(self, energy):
+        """Match the decoder's center padding but exclude reflected pixels from the optical graph."""
+        g, k = self.options.grid, self.options.patch_size
+        h, w = energy.shape[-2:]
+        dh, dw = g*k - h, g*k - w
+        if not (0 <= dh < 16 and 0 <= dw < 16):
+            raise ValueError(f"V4 grid={g} expects intensity padded to {g*k} × {g*k}, got {h} × {w}.")
+        pad = (dw//2, dw-dw//2, dh//2, dh-dh//2)
+
+        def patches(x):
+            return F.pixel_unshuffle(F.pad(x, pad), k).flatten(2).transpose(1, 2)
+
+        pixels = patches(energy.float())
+        mask = patches(pixels.new_ones((1, 1, h, w)))
+        count = mask.sum(-1, keepdim=True)
+        centered = (pixels - pixels.sum(-1, keepdim=True) / count.clamp_min(1)) * mask
+        # Scale each source column by its valid area, then normalize each destination row.
+        prior = self.prior * count.transpose(1, 2)
+        prior = prior / prior.sum(-1, keepdim=True)
+        return F.normalize(centered, dim=-1, eps=1e-6), prior
+
+    def forward(self, energy, features):
+        opt = self.options
+        patches, prior = self.sensor_tokens(energy)
+        tokens = features.flatten(2).transpose(1, 2)
+        tokens = F.layer_norm(tokens, (tokens.size(-1),))
+        centered = tokens - tokens.mean(1, keepdim=True)
+        optical = PatchInteraction.correlation(self.optical(patches))
+        learned = PatchInteraction.correlation(self.feature(centered))
+        similarity = opt.optical_mix * optical + (1 - opt.optical_mix) * learned
+        weights = prior * torch.exp(similarity / opt.temperature)
+        weights = weights / weights.sum(-1, keepdim=True)
+        # A and S use the same valid-area prior. Constant values cancel because both rows sum to 1.
+        message = (weights - prior) @ self.value(tokens)
+        delta = self.gamma * self.out(message)
+        return features + delta.transpose(1, 2).reshape_as(features)
+
+
+class EncoderFusionStudent(nn.Module):
+    """Bind this measurement to E4 for this forward only, without caching activations."""
+    def __init__(self, decoder, options):
+        super().__init__()
+        net = decoder.backbone
+        if len(net.encoders) != 4 or len(net.encoders[3]) < 2:
+            raise ValueError("V4 requires four NAFNet encoders with at least two blocks in E4.")
+        self.decoder = decoder
+        self.interaction = EncoderInteraction(options, net.downs[3].in_channels)
+
+    def forward(self, energy):
+        return self.decoder(energy, e4_transform=partial(self.interaction, energy))

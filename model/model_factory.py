@@ -5,7 +5,8 @@ from torch.nn import functional as F
 
 from experiment import DISTILLATION_MODES, teacher_model_name
 from .autoencoder import Autoencoder
-from .latent_interaction import InteractionStudent, LateFusionStudent, interaction_config, v3_config
+from .latent_interaction import (EncoderFusionStudent, InteractionStudent, LateFusionStudent,
+                                 interaction_config, v3_config, v4_config)
 from .opticalSimulation import ONN
 from .RestormerOfficial import Restormer
 from .Restormer261106 import Restormer as TeacherStudentDecoder, build_teacher
@@ -55,9 +56,11 @@ def wrap_student(cfg, decoder):
     mode = cfg.MODEL_CONFIG["training_mode"]
     if mode == "teacher_student_v2":
         return InteractionStudent(decoder, interaction_config(cfg))
-    if mode == "teacher_student_v3":
+    if mode in ("teacher_student_v3", "teacher_student_v4"):
         if cfg.MODEL_CONFIG["model_name"].lower() != "nafnet":
-            raise ValueError("teacher_student_v3 requires a NAFNet Student (model_name='NAFNet').")
+            raise ValueError(f"{mode} requires a NAFNet Student (model_name='NAFNet').")
+        if mode == "teacher_student_v4":
+            return EncoderFusionStudent(decoder, v4_config(cfg))
         return LateFusionStudent(decoder, v3_config(cfg))
     return decoder
 
@@ -224,6 +227,7 @@ MODELS = {
     "teacher_student": (TeacherStudentModel, StudentModel),
     "teacher_student_v2": (TeacherStudentModel, StudentModel),
     "teacher_student_v3": (TeacherStudentModel, StudentModel),
+    "teacher_student_v4": (TeacherStudentModel, StudentModel),
 }
 
 

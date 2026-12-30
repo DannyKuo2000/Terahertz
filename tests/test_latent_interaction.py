@@ -2,10 +2,36 @@ import unittest
 
 import torch
 
-from model.latent_interaction import InteractionConfig, LatentInteraction, spatial_prior
+from model.latent_interaction import EncoderInteraction, InteractionConfig, LatentInteraction, V4Config, spatial_prior
 
 
 class LatentInteractionTests(unittest.TestCase):
+    def test_v4_sensor_mask_and_prior(self):
+        block = EncoderInteraction(V4Config(center_strength=0, global_mix=1), 64)
+        x = torch.ones(1, 1, 100, 100)
+        tokens, prior = block.sensor_tokens(x)
+        self.assertEqual(tokens.shape, (1, 196, 64))
+        self.assertEqual(tokens.count_nonzero(), 0)
+        torch.testing.assert_close(prior.sum(-1), torch.ones(1, 196))
+        self.assertEqual(prior[0].diag().count_nonzero(), 0)
+        # Relative source area at a corner, edge and interior is 4:16:64.
+        torch.testing.assert_close(prior[0, 100, [0, 1, 15]] / prior[0, 100, 0], torch.tensor([1., 4., 16.]))
+        x[0, 0, 0, 0] = 2
+        tokens, _ = block.sensor_tokens(x)
+        self.assertEqual(tokens.count_nonzero(), 4)
+        self.assertEqual(tokens[0, 0].argmax(), 6*8+6)
+        with self.assertRaisesRegex(ValueError, "padded"):
+            block.sensor_tokens(torch.zeros(1, 1, 96, 96))
+        with self.assertRaisesRegex(ValueError, "patch_size"):
+            V4Config(patch_size=4)
+
+    def test_v4_constant_values_cancel(self):
+        block = EncoderInteraction(V4Config(), 64)
+        with torch.no_grad():
+            block.gamma.fill_(1)
+            h = torch.randn(2, 64, 1, 1).expand(-1, -1, 14, 14)
+            torch.testing.assert_close(block(torch.rand(2, 1, 100, 100), h), h, atol=1e-6, rtol=1e-6)
+
     def test_spatial_prior(self):
         prior = spatial_prior(InteractionConfig())
         torch.testing.assert_close(prior, prior.T)

@@ -7,7 +7,8 @@ from pathlib import Path
 
 import torch
 
-from checkpoints import initialize_teacher, load_inference, load_intensity_decoder, resume, save_epoch
+from checkpoints import (initialize_teacher, load_inference, load_intensity_decoder, load_student_checkpoint,
+                         resume, save_epoch)
 from experiment import load_config, run_name, run_paths, save_config
 from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model
@@ -40,12 +41,13 @@ class ExperimentTests(unittest.TestCase):
         for mode, fixed in [("standard", False), ("teacher_only", False),
                             ("teacher_student", False), ("teacher_student", True),
                             ("teacher_student_v2", False), ("teacher_student_v2", True),
-                            ("teacher_student_v3", False), ("teacher_student_v3", True)]:
+                            ("teacher_student_v3", False), ("teacher_student_v3", True),
+                            ("teacher_student_v4", False), ("teacher_student_v4", True)]:
             options = dict(self.cfg.MODEL_CONFIG, training_mode=mode, fixed_teacher_and_onn=fixed)
             training, testing = run_paths(options)
             self.assertEqual(training["checkpoints_weights_save_dir"], testing["weight_save_dir"])
             directories.add(testing["weight_save_dir"])
-        self.assertEqual(len(directories), 8)
+        self.assertEqual(len(directories), 10)
         options = dict(self.cfg.MODEL_CONFIG, model_name="NAFNet", training_mode="teacher_student")
         legacy = dict(options)
         del legacy["teacher_model_name"]
@@ -111,6 +113,13 @@ class ExperimentTests(unittest.TestCase):
     def test_frozen_teacher_and_resume(self):
         self.check_frozen_teacher_and_resume(8)
 
+    def test_missing_optical_weights_only_for_stateless_encoder(self):
+        decoder = torch.nn.Linear(2, 1)
+        state = {"decoder.student." + key: value for key, value in decoder.state_dict().items()}
+        load_student_checkpoint(state, torch.nn.Identity(), decoder)
+        with self.assertRaisesRegex(KeyError, "encoder"):
+            load_student_checkpoint(state, torch.nn.Linear(2, 2), decoder)
+
     def test_frozen_nafnet_and_resume(self):
         self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
         self.check_frozen_teacher_and_resume(9)
@@ -121,7 +130,13 @@ class ExperimentTests(unittest.TestCase):
 
     def test_frozen_nafnet_v3_and_resume(self):
         self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        self.cfg.V3_CONFIG = {}
         self.check_frozen_teacher_and_resume(9, "teacher_student_v3")
+
+    def test_frozen_nafnet_v4_and_resume(self):
+        self.cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        self.cfg.V4_CONFIG = {}
+        self.check_frozen_teacher_and_resume(9, "teacher_student_v4")
 
     def check_frozen_teacher_and_resume(self, stage_count, mode="teacher_student"):
         cfg = self.cfg
@@ -165,7 +180,7 @@ class ExperimentTests(unittest.TestCase):
             expected = model.eval()(self.images)["output"]
             torch.testing.assert_close(restored.eval()(self.images)["output"], expected)
             torch.testing.assert_close(student.eval()(self.images)["output"], expected)
-            if mode in ("teacher_student_v2", "teacher_student_v3"):
+            if mode in ("teacher_student_v2", "teacher_student_v3", "teacher_student_v4"):
                 from latent_occlusion_analysis import ModelAdapter
                 path = self.root / "last_checkpoint.pth"
                 adapter = ModelAdapter(cfg, path, self.device, {"model_type": "student"})
@@ -174,7 +189,7 @@ class ExperimentTests(unittest.TestCase):
                 decoder = load_intensity_decoder(cfg, path, self.device)
                 self.assertFalse(hasattr(decoder, "encoder"))
                 torch.testing.assert_close(decoder(intensity), expected)
-                key = "V3_CONFIG" if mode == "teacher_student_v3" else "V2_CONFIG"
+                key = mode.split("_")[-1].upper() + "_CONFIG"
                 getattr(cfg, key)["center_strength"] = 2.0
                 with self.assertRaisesRegex(ValueError, key):
                     load_intensity_decoder(cfg, path)
@@ -240,11 +255,59 @@ class ExperimentTests(unittest.TestCase):
             self.model(inference=True)
         cfg.MODEL_CONFIG.update(model_name="NAFNet")
         cfg.NAFNET_CONFIG.update(width=4)
-        del cfg.V3_CONFIG
+        vars(cfg).pop("V3_CONFIG", None)
         cfg.V2_CONFIG.update(dim=16)
         branch = self.model(inference=True).decoder.interaction
         self.assertEqual(branch.options.dim, 32)
         self.assertEqual(branch.gamma.shape, (1, 4, 1, 1))
+
+    def test_v4_fusion_and_distillation(self):
+        cfg = load_config("config_lists/NAFNet_V4_config.py")
+        torch.manual_seed(42)
+        model = build_model(cfg).to(self.device)
+        branch = model.decoder.student.interaction
+        self.assertEqual(sum(p.numel() for p in branch.parameters()), 8256)
+        self.assertFalse(hasattr(model.decoder.teacher, "interaction"))
+        original = load_config("config_lists/NAFNet_V4_config.py", force_mode="teacher_student")
+        torch.manual_seed(42)
+        v1 = build_model(original).to(self.device)
+        v1.encoder.load_state_dict(model.encoder.state_dict())
+        with torch.no_grad():
+            reference = v1(self.images)
+        out = model(self.images)
+        self.assertEqual(len(out["features"]), 9)
+        torch.testing.assert_close(out, reference)
+        compute_loss(out, self.images, build_criterion(cfg), cfg).backward()
+        self.assertGreater(branch.gamma.grad.norm(), 0)
+        self.assertEqual(branch.optical.weight.grad.count_nonzero(), 0)
+        self.assertTrue(all(p.grad is not None and p.grad.isfinite().all()
+                            for p in model.parameters() if p.requires_grad))
+
+        with torch.no_grad():
+            branch.gamma.fill_(0.01)
+        fused = model(self.images)
+        for i in (1, 2, 3):
+            key = f"encoder_level{i}"
+            torch.testing.assert_close(fused["features"][key], reference["features"][key])
+        s, t = fused["features"]["encoder_level4"]
+        self.assertEqual(s.shape[1:], (64, 14, 14))
+        self.assertGreater((s - reference["features"]["encoder_level4"][0]).abs().max(), 0)
+        torch.testing.assert_close(t, reference["features"]["encoder_level4"][1])
+        for objective in ((s-t).abs().mean(), (fused["output"]-self.images).square().mean()):
+            grads = torch.autograd.grad(objective, tuple(branch.parameters()), retain_graph=True)
+            for grad in grads:
+                self.assertTrue(torch.isfinite(grad).all())
+                self.assertGreater(grad.norm(), 0)
+
+    def test_v4_requires_e4(self):
+        cfg = self.cfg
+        cfg.MODEL_CONFIG.update(training_mode="teacher_student_v4")
+        with self.assertRaisesRegex(ValueError, "NAFNet Student"):
+            self.model(inference=True)
+        cfg.MODEL_CONFIG.update(model_name="NAFNet")
+        cfg.NAFNET_CONFIG.update(enc_blk_nums=[1, 2, 2, 1])
+        with self.assertRaisesRegex(ValueError, "two blocks"):
+            self.model(inference=True)
 
     def test_joint_v2_cross_architecture(self):
         del self.cfg.V2_CONFIG  # A server config can opt in with just the mode.

@@ -198,9 +198,9 @@ def run(cfg, device):
         print(f"[Distillation] teacher={teacher_model_name(cfg.MODEL_CONFIG)} "
               f"student={cfg.MODEL_CONFIG['model_name']} feature_pairs={count} "
               f"feature_weight={feature_weight} output_weight={weights.get('distillation_loss_weight', 0.05)}")
-        if cfg.MODEL_CONFIG["training_mode"] in ("teacher_student_v2", "teacher_student_v3"):
-            block = core.decoder.student.interaction
-            version = "V2" if core.v2 else "V3"
+        block = getattr(core.decoder.student, "interaction", None)
+        if block is not None:
+            version = cfg.MODEL_CONFIG["training_mode"].split("_")[-1].upper()
             print(f"[{version}] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)

@@ -81,6 +81,18 @@ class NAFBlock(nn.Module):
         return y + x * self.gamma
 
 
+class EncoderStage(nn.Sequential):
+    """Keep stage hooks and checkpoint keys intact when fusing inside a stage."""
+    def forward(self, x, *, transform=None):
+        if transform is None:
+            return super().forward(x)
+        for index, block in enumerate(self):
+            x = block(x)
+            if index == 0:
+                x = transform(x)
+        return x
+
+
 class NAFNet(nn.Module):
 
     def __init__(self, img_channel=3, width=16, middle_blk_num=1, enc_blk_nums=[], dec_blk_nums=[]):
@@ -100,7 +112,7 @@ class NAFNet(nn.Module):
         chan = width
         for num in enc_blk_nums:
             self.encoders.append(
-                nn.Sequential(
+                EncoderStage(
                     *[NAFBlock(chan) for _ in range(num)]
                 )
             )
@@ -130,7 +142,7 @@ class NAFNet(nn.Module):
 
         self.padder_size = 2 ** len(self.encoders)
 
-    def forward(self, inp, *, ending_residual=None):
+    def forward(self, inp, *, ending_residual=None, e4_transform=None):
         B, C, H, W = inp.shape
         inp = self.check_image_size(inp)
 
@@ -138,8 +150,8 @@ class NAFNet(nn.Module):
 
         encs = []
 
-        for encoder, down in zip(self.encoders, self.downs):
-            x = encoder(x)
+        for level, (encoder, down) in enumerate(zip(self.encoders, self.downs), 1):
+            x = encoder(x, transform=e4_transform) if level == 4 and e4_transform is not None else encoder(x)
             encs.append(x)
             x = down(x)
 

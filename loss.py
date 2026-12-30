@@ -84,6 +84,7 @@ OBJECTIVES = {
     "teacher_student": distillation,
     "teacher_student_v2": interaction_distillation,
     "teacher_student_v3": distillation,
+    "teacher_student_v4": distillation,
 }
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-DISTILLATION_MODES = ("teacher_student", "teacher_student_v2", "teacher_student_v3")
+DISTILLATION_MODES = ("teacher_student", "teacher_student_v2", "teacher_student_v3", "teacher_student_v4")
 
 
 def concertormer_defaults():
