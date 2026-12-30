@@ -1,7 +1,7 @@
 """Mode-specific objectives. Validation always measures the main output."""
 from torch import nn
 
-from experiment import DISTILLATION_MODES
+from experiment import DISTILLATION_MODES, V5_MODES
 from model.latent_interaction import interaction_config
 from model.model_factory import teacher_config
 
@@ -69,6 +69,8 @@ def distillation(outputs, target, criterion, cfg):
     if pairs:
         feature_loss = sum(criterion.feature(s, t) for s, t in pairs.values()) / len(pairs)
         loss = loss + settings.get("feature_distillation_weight", 0.05) * feature_loss
+    if "local_mse" in outputs:
+        loss = loss + outputs["local_weight"] * outputs["local_mse"]
     return loss
 
 
@@ -85,6 +87,7 @@ OBJECTIVES = {
     "teacher_student_v2": interaction_distillation,
     "teacher_student_v3": distillation,
     "teacher_student_v4": distillation,
+    **{mode: distillation for mode in V5_MODES},
 }
 
 

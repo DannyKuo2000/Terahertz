@@ -10,17 +10,39 @@
 | Patch size | 128 → 384 | 256 | 128 | 256 | 256 |
 | Progressive learning | ✅ | ❌ | ❌ | ❌ | ❌ |
 '''
-from experiment import run_name, run_paths
+import os
+from copy import deepcopy
+
+from experiment import V5_MODES, run_name, run_paths
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
     "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
-    "training_mode": "standard",  # standard | teacher_only | teacher_student | teacher_student_v2
+    # standard | teacher_only | teacher_student | teacher_student_v2/v3/v4
+    # V5 直接填 "v5_1"（A）/ "v5_2"（B）/ "v5_3"（C），然後執行 python train.py
+    "training_mode": "standard",
     "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
     "experiment_name": "v1",  # 同模型重跑新實驗請改版本
 }
+if MODEL_CONFIG["training_mode"] in ("v5_1", "v5_2", "v5_3"):
+    MODEL_CONFIG["training_mode"] = "teacher_student_" + MODEL_CONFIG["training_mode"]
+_v5 = MODEL_CONFIG["training_mode"] in V5_MODES
+_v5_single = _v5 and int(os.environ.get("WORLD_SIZE", 1)) == 1
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
+
+# 三組 V5 共用 V1 的 NAFNet 與蒸餾，無 LIM。只在 V5 啟用下列設定。
+V5_USE_V1_ONN = True  # True 載入 V1 三層可訓練材料，False 使用下方自訂的 ENCODER_CONFIG
+V5_CONFIG = {
+    "decay_start": 0.20,  # A/C：Teacher → ONN 梯度在 20% 到 70% 更新步數間線性降到 0
+    "decay_end": 0.70,
+    "local_channels": 16,  # B/C：三層 3×3 CNN，僅訓練時使用
+    "local_input_gain": 100.0,  # 只縮放局部 CNN 的輸入，不改變 Student / Teacher
+    "local_weight": None,  # None 自動校準；填正數則用固定的局部 MSE 權重
+    "local_grad_ratio": 0.075,  # 局部與 Student 重建 loss 的 ONN 梯度範數目標比
+    "calibration_interval": 500,  # 單位是 optimizer updates
+    "max_local_weight": 1.0,
+}
 
 # 僅 teacher_student_v2 使用。以相機強度圖為座標，推論不需 Teacher 或相位。
 V2_CONFIG = {
@@ -355,6 +377,10 @@ OPTICAL_CHAIN = [
     # {"type": "sensor", "name": "SensorLayer"},
 ]
 ENCODER_CONFIG["OPTICAL_CHAIN"] = OPTICAL_CHAIN  #! Make the declarative chain available to ONN(config=ENCODER_CONFIG).
+if _v5 and V5_USE_V1_ONN:
+    from config_lists import NAFNet_TS_NAFNetT_ONN_v1_config as _v1
+    ENCODER_CONFIG = deepcopy(_v1.ENCODER_CONFIG)
+    OPTICAL_CHAIN = ENCODER_CONFIG["OPTICAL_CHAIN"]
 
 # --------------------------------------------------
 # Restormer Configuration
@@ -444,23 +470,24 @@ TRAINING_CONFIG = {
     # 一般中斷後繼續：只改 resume_training=True，保留下面四個預設值即可。
     # 保留原實驗再重跑：改 experiment_name，指定原 checkpoint，保持模型、Teacher、訓練及凍結模式一致。
     "resume_training": False,  # True 自動讀取已完成的 epoch、更新次數及 optimizer 狀態
-    "resume_checkpoint_path": "best",  # "last" 最新、"best" 最佳（皆為本實驗），也可填 .pth 路徑
+    "resume_checkpoint_path": "last" if _v5 else "best",  # "last" 最新、"best" 最佳，也可填 .pth 路徑
     # "resume_checkpoint_path": "./checkpoints_weights/NAFNet_teacher_student_NAFNetTeacher_ONN_v1/checkpoints/epoch336_loss0.0010_20261222_045451.pth",  # 取代上一行，可省略 ./checkpoints_weights/
-    "reset_scheduler_on_resume": True,  # False 接續原排程，True 用剩餘步數重啟 cosine（T_max="auto"）
+    "reset_scheduler_on_resume": not _v5,  # V5 預設接續原排程
     "resume_learning_rate": None,  # None 沿用 checkpoint 的 LR。指定新值可填 3e-4 或 (200 / 40)**0.5 * 3e-4
     "tensorboard_purge_step": "auto",  # 舊實驗自動隱藏重跑區段，新實驗不清理。None 關閉，336 從第 337 輪起隱藏
     # purge 只影響 TensorBoard，CSV 仍會追加。啟動前用 python train.py --dry-run 核對續訓進度。
 
     # === Parallel ===
-    "distributed": True,  #!
+    "distributed": not _v5_single,  # V5 自動依照 torchrun 的 WORLD_SIZE 切換
+    "model_seed": 42 if _v5 else None,  # V5 的 ONN 和網路初始化。資料切分 seed 另設。
     "ddp_store_path": None,  # 預設 torchrun。Windows 可填所有 rank 共用的全新暫存檔路徑。
     "num_workers": 3,  # using 0 in single GPU
     
     # === Memory and Time Optimization ===
-    "grad_accum_steps": 1,  # number of mini batches  #!
+    "grad_accum_steps": 5 if _v5_single else 1,
     
     # === Training hyperparameters ===
-    "global_batch_size": 200,  #!
+    "global_batch_size": 40 if _v5_single else 200,
     "epochs": 5000,
     "max_iterations": 500_000,  # 累計更新上限（含已跑步數）。例如總共跑 500K 就填 500_000
 

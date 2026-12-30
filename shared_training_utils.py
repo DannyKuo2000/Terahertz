@@ -87,7 +87,12 @@ def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples
         "train/MSE": train_mse, "val/MSE": val_mse,
         "train/PSNR": psnr(train_mse), "val/PSNR": psnr(val_mse),
     }
-    if len(train) > 2:
+    if getattr(model, "v5", None):
+        values["v5/teacher_alpha"] = train[2]
+        if model.local is not None:
+            values["v5/local_mse"] = train[3]
+            values["v5/local_weight"] = train[4]
+    elif len(train) > 2:
         values["train/relation_mse"] = train[2]
         values["train/stage_relation_mse"] = train[3]
     if settings.get("csv_log_enabled", True):

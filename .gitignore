@@ -25,6 +25,8 @@ sample_data/
 
 # Logs
 #ExperimentsRecord.xlsx
+experiment_backups/
+~$*.xlsx
 
 # other_resources: dataset preprocessing scripts
 other_resources/rename_auto_datasets.py

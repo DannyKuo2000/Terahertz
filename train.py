@@ -1,8 +1,10 @@
 """Shared training entry point. Select the architecture and mode in config.py."""
 import os
+import random
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -11,7 +13,7 @@ from tqdm import tqdm
 
 from checkpoints import fixed_mode, initialize_teacher, resume, resume_path, save_epoch
 from dataset import get_dataloaders
-from experiment import DISTILLATION_MODES, parse_config, save_config, teacher_model_name
+from experiment import DISTILLATION_MODES, V5_MODES, parse_config, save_config, teacher_model_name
 from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model, teacher_config
 from shared_training_utils import init_distributed, log_epoch, psnr
@@ -103,21 +105,27 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
     window = settings.get("grad_accum_steps", 1)
     if window < 1:
         raise ValueError("grad_accum_steps must be positive")
-    v2 = cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v2"
-    totals = torch.zeros(6 if v2 else 4, device=device, dtype=torch.float64)
+    mode = cfg.MODEL_CONFIG["training_mode"]
+    v5 = mode in V5_MODES
+    extras = ()
+    if mode == "teacher_student_v2":
+        extras = ("relation_loss", "stage_relation_loss")
+    elif v5:
+        extras = ("teacher_alpha",) if mode == "teacher_student_v5_1" else ("teacher_alpha", "local_mse", "local_weight")
+    totals = torch.zeros(4 + len(extras), device=device, dtype=torch.float64)
     optimizer.zero_grad(set_to_none=True)
     batches = min(len(loader), (settings["max_iterations"] - step) * window)
     pending = 0
     with tqdm(total=batches, disable=not main_rank) as progress:
         for batch, (images, _) in enumerate(loader, 1):
             images = images.to(device)
-            outputs = model(images)
+            outputs = model(images, step=step) if v5 else model(images)
             loss = compute_loss(outputs, images, criterion, cfg)
             loss.backward()
             accumulate(totals, loss, outputs["output"], outputs.get("target", images))
-            if v2:
-                totals[4] += outputs["relation_loss"].detach()
-                totals[5] += outputs["stage_relation_loss"].detach()
+            with torch.no_grad():
+                for index, key in enumerate(extras, 4):
+                    totals[index] += outputs[key]
             pending += 1
             if pending == window or batch == batches:
                 for param in model.parameters():
@@ -165,12 +173,12 @@ def validate(model, loader, criterion, device, example_count):
     return summarize(totals), examples
 
 
-def dry_run(cfg, model, criterion, device):
+def dry_run(cfg, model, criterion, device, step=0):
     # Exercise the configured optical model and gradient paths without writing a run.
     size = cfg.DATASET_CONFIG.get("center_crop") or cfg.DATASET_CONFIG["resize"]
     shape = (size, size) if isinstance(size, int) else size
     images = torch.rand(1, 1, *shape, device=device)
-    outputs = model(images)
+    outputs = model(images, step=step) if cfg.MODEL_CONFIG["training_mode"] in V5_MODES else model(images)
     loss = compute_loss(outputs, images, criterion, cfg)
     loss.backward()
     if not torch.isfinite(loss):
@@ -189,6 +197,12 @@ def run(cfg, device):
         print(f"[Experiment] {cfg.source} | {cfg.MODEL_CONFIG}")
         print(f"[Output] {settings['checkpoints_weights_save_dir']}")
         print("[Loss]", " ".join(f"{key}={name}" for key, name in loss_names(cfg).items()))
+    seed = settings.get("model_seed")
+    if seed is not None:
+        # Seed optical phases (NumPy) and shared network weights before adding any readout.
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
     criterion = build_criterion(cfg)
     core = build_model(cfg).to(device)
     if rank == 0 and cfg.MODEL_CONFIG["training_mode"] in DISTILLATION_MODES:
@@ -202,6 +216,9 @@ def run(cfg, device):
         if block is not None:
             version = cfg.MODEL_CONFIG["training_mode"].split("_")[-1].upper()
             print(f"[{version}] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
+        if core.v5:
+            print(f"[V5] model_seed={seed} schedule_teacher={core.schedule_teacher} "
+                  f"local_readout={core.local is not None} | {core.v5}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)
     if rank == 0:
@@ -234,7 +251,7 @@ def run(cfg, device):
               f"| scheduler={type(scheduler).__name__ if scheduler else 'off'} "
               f"| T_max={getattr(scheduler, 'T_max', None)} | tensorboard_purge_step={purge}")
     if cfg.dry_run:
-        return dry_run(cfg, model, criterion, device)
+        return dry_run(cfg, model, criterion, device, step)
 
     writer = None
     if rank == 0:
@@ -267,7 +284,10 @@ def run(cfg, device):
             best = min(best, val[0])
             if rank == 0:
                 lr = optimizer.param_groups[0]["lr"]
-                if len(train) > 2:
+                if cfg.MODEL_CONFIG["training_mode"] in V5_MODES:
+                    local = f" local_mse={train[3]:.6g} local_weight={train[4]:.6g}" if core.local is not None else ""
+                    print(f"[V5] teacher_alpha={train[2]:.5f}{local}")
+                elif len(train) > 2:
                     print(f"[V2] relation_mse={train[2]:.6f} stage_relation_mse={train[3]:.6f}")
                 print(f"Epoch {epoch+1} | step={step}/{settings['max_iterations']} | "
                       f"loss={train[0]:.6f} val={val[0]:.6f} MSE={val[1]:.6e} "

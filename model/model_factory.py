@@ -3,11 +3,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from experiment import DISTILLATION_MODES, teacher_model_name
+from experiment import DISTILLATION_MODES, V5_MODES, teacher_model_name
 from .autoencoder import Autoencoder
 from .latent_interaction import (EncoderFusionStudent, InteractionStudent, LateFusionStudent,
                                  interaction_config, v3_config, v4_config)
 from .opticalSimulation import ONN
+from .optical_supervision import LocalSupervision, scale_teacher_gradient, v5_config
 from .RestormerOfficial import Restormer
 from .Restormer261106 import Restormer as TeacherStudentDecoder, build_teacher
 
@@ -170,6 +171,14 @@ class TeacherStudentModel(nn.Module):
         self.decoder.student = wrap_student(cfg, self.decoder.student)
         self.teacher_use_energy = settings.get("teacher_use_energy", False)
         self.fixed = cfg.MODEL_CONFIG.get("fixed_teacher_and_onn", False)
+        mode = cfg.MODEL_CONFIG["training_mode"]
+        self.v5 = v5_config(cfg) if mode in V5_MODES else None
+        if self.v5:
+            if self.fixed or not any(p.requires_grad for p in self.encoder.parameters()):
+                raise ValueError("V5 needs a trainable ONN. Enable material layers and set fixed_teacher_and_onn=False.")
+            self.schedule_teacher = mode in ("teacher_student_v5_1", "teacher_student_v5_3")
+            self.total_steps = cfg.TRAINING_CONFIG["max_iterations"]
+            self.local = LocalSupervision(self.v5) if mode in ("teacher_student_v5_2", "teacher_student_v5_3") else None
         if self.fixed:
             self.decoder.fixed_teacher = True
             for module in self.frozen_modules():
@@ -186,7 +195,7 @@ class TeacherStudentModel(nn.Module):
                 module.eval()
         return self
 
-    def forward(self, x):
+    def forward(self, x, *, step=0):
         with torch.set_grad_enabled(torch.is_grad_enabled() and not self.fixed):
             energy = self.encoder(x)
         if isinstance(energy, (tuple, list)):
@@ -194,9 +203,16 @@ class TeacherStudentModel(nn.Module):
         if not self.training:
             return {"output": self.decoder.student(energy)}
         field = field_input(self.encoder, self.teacher_use_energy)
+        if self.v5:
+            alpha = self.v5.teacher_scale(step, self.total_steps) if self.schedule_teacher else 1.0
+            field = scale_teacher_gradient(field, alpha)
         kwargs = {"return_relation": True} if self.v2 else {}
         student, teacher, student_feats, teacher_feats = self.decoder.forward_teacher_student(energy, field, **kwargs)
         outputs = {}
+        if self.v5:
+            outputs["teacher_alpha"] = alpha
+            if self.local is not None:
+                outputs["local_mse"], outputs["local_weight"] = self.local(energy, student, x, self.encoder, step)
         if self.v2:
             student, relation = student
             interaction = self.decoder.student.interaction
@@ -224,10 +240,7 @@ class TeacherStudentModel(nn.Module):
 MODELS = {
     "standard": (StandardModel, StandardModel),
     "teacher_only": (TeacherOnlyModel, TeacherOnlyModel),
-    "teacher_student": (TeacherStudentModel, StudentModel),
-    "teacher_student_v2": (TeacherStudentModel, StudentModel),
-    "teacher_student_v3": (TeacherStudentModel, StudentModel),
-    "teacher_student_v4": (TeacherStudentModel, StudentModel),
+    **{mode: (TeacherStudentModel, StudentModel) for mode in DISTILLATION_MODES},
 }
 
 
@@ -244,6 +257,11 @@ def build_model(cfg, *, inference=False):
         student = options["model_name"]
         feature_weight = settings.get("feature_distillation_weight", 0.05)
         output_weight = settings.get("distillation_loss_weight", 0.05)
+        if mode in V5_MODES:
+            if student.lower() != "nafnet" or teacher.lower() != "nafnet":
+                raise ValueError("V5 requires NAFNet Student and Teacher.")
+            if cfg.TRAINING_CONFIG.get("student_loss", cfg.TRAINING_CONFIG["loss"]) != "MSE":
+                raise ValueError("Use student_loss='MSE' for V5 optical gradient calibration.")
         if mode == "teacher_student_v2":
             v2 = interaction_config(cfg)
             weights = (feature_weight, output_weight, v2.relation_weight, v2.stage_relation_weight)
