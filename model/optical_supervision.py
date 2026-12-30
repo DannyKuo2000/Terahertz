@@ -1,6 +1,7 @@
 """Training-only interventions for the three V5 optical co-design experiments."""
 import math
 from dataclasses import dataclass
+from typing import Optional
 
 import torch
 import torch.distributed as dist
@@ -14,7 +15,7 @@ class V5Config:
     decay_end: float = 0.7
     local_channels: int = 16
     local_input_gain: float = 100.0
-    local_weight: float | None = None
+    local_weight: Optional[float] = None
     local_grad_ratio: float = 0.075
     calibration_interval: int = 500
     max_local_weight: float = 1.0

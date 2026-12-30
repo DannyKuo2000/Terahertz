@@ -20,10 +20,10 @@ MODEL_CONFIG = {
     "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
     # standard | teacher_only | teacher_student | teacher_student_v2/v3/v4
     # V5 直接填 "v5_1"（A）/ "v5_2"（B）/ "v5_3"（C），然後執行 python train.py
-    "training_mode": "standard",
-    "teacher_model_name": "auto",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
+    "training_mode": "v5_1",
+    "teacher_model_name": "NAFNet",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
-    "experiment_name": "v1",  # 同模型重跑新實驗請改版本
+    "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
 }
 if MODEL_CONFIG["training_mode"] in ("v5_1", "v5_2", "v5_3"):
     MODEL_CONFIG["training_mode"] = "teacher_student_" + MODEL_CONFIG["training_mode"]
@@ -151,56 +151,44 @@ ENCODER_CONFIG = {
     #====== DiffractiveLayer ======
     # Ordered propagation segments between optical elements
     "diffractive_configs": [
-        # {
-        #     "name": "ObjectToMaterial1",
-        #     "z": 0.06,                  # distance (m)
-        #     "dx": 0.00025,           # spatial resolution (m)
-        #     "num_size": 384,           # size of each layer
-        #     "frequency": 0.2004e12,     
-        #     "refractive_index": 1,      # refractive index
-        #     "pad_factor": 1,
-        #     "window": "hann",
-        #     "mask_evanescent": False,
-        #     "reverse_z": False,
-        # },
-        # {
-        #     "name": "Material1ToMaterial2",
-        #     "z": 0.06,                  # distance (m)
-        #     "dx": 0.00025,           # spatial resolution (m)
-        #     "num_size": 384,           # size of each layer
-        #     "frequency": 0.2004e12,     
-        #     "refractive_index": 1,      # refractive index
-        #     "pad_factor": 1,
-        #     "window": "hann",
-        #     "mask_evanescent": False,
-        #     "reverse_z": False,
-        # },
-        # {
-        #     "name": "Material2ToMaterial3",
-        #     "z": 0.06,                  # distance (m)
-        #     "dx": 0.00025,           # spatial resolution (m)
-        #     "num_size": 384,           # size of each layer
-        #     "frequency": 0.2004e12,     
-        #     "refractive_index": 1,      # refractive index
-        #     "pad_factor": 1,
-        #     "window": "hann",
-        #     "mask_evanescent": False,
-        #     "reverse_z": False,
-        # },
-        # {
-        #     "name": "Material3ToLens1",
-        #     "z": 0.306,                  # distance (m)
-        #     "dx": 0.00025,           # spatial resolution (m)
-        #     "num_size": 384,           # size of each layer
-        #     "frequency": 0.2004e12,     
-        #     "refractive_index": 1,      # refractive index
-        #     "pad_factor": 1,
-        #     "window": "hann",
-        #     "mask_evanescent": False,
-        #     "reverse_z": False,
-        # },
         {
-            "name": "ObjectToLens1",
+            "name": "ObjectToMaterial1",
+            "z": 0.06,                  # distance (m)
+            "dx": 0.00025,           # spatial resolution (m)
+            "num_size": 384,           # size of each layer
+            "frequency": 0.2004e12,     
+            "refractive_index": 1,      # refractive index
+            "pad_factor": 1,
+            "window": "hann",
+            "mask_evanescent": False,
+            "reverse_z": False,
+        },
+        {
+            "name": "Material1ToMaterial2",
+            "z": 0.06,                  # distance (m)
+            "dx": 0.00025,           # spatial resolution (m)
+            "num_size": 384,           # size of each layer
+            "frequency": 0.2004e12,     
+            "refractive_index": 1,      # refractive index
+            "pad_factor": 1,
+            "window": "hann",
+            "mask_evanescent": False,
+            "reverse_z": False,
+        },
+        {
+            "name": "Material2ToMaterial3",
+            "z": 0.06,                  # distance (m)
+            "dx": 0.00025,           # spatial resolution (m)
+            "num_size": 384,           # size of each layer
+            "frequency": 0.2004e12,     
+            "refractive_index": 1,      # refractive index
+            "pad_factor": 1,
+            "window": "hann",
+            "mask_evanescent": False,
+            "reverse_z": False,
+        },
+        {
+            "name": "Material3ToLens1",
             "z": 0.306,                  # distance (m)
             "dx": 0.00025,           # spatial resolution (m)
             "num_size": 384,           # size of each layer
@@ -211,6 +199,18 @@ ENCODER_CONFIG = {
             "mask_evanescent": False,
             "reverse_z": False,
         },
+        # {
+        #     "name": "ObjectToLens1",
+        #     "z": 0.306,                  # distance (m)
+        #     "dx": 0.00025,           # spatial resolution (m)
+        #     "num_size": 384,           # size of each layer
+        #     "frequency": 0.2004e12,     
+        #     "refractive_index": 1,      # refractive index
+        #     "pad_factor": 1,
+        #     "window": "hann",
+        #     "mask_evanescent": False,
+        #     "reverse_z": False,
+        # },
         {
             "name": "Lens1ToLens2",
             "z": 0.408,
@@ -239,27 +239,27 @@ ENCODER_CONFIG = {
     
     #====== MaterialLayer ======
     "material_configs": [
-        # {
-        #     "name": "Material1",
-        #     "num_size": 128*3,  # number of (ONN neurons * block_size)
-        #     "block_size": (3, 3),  # simulation range of one ONN neuron
-        #     "return_phases": False,  # Switch: return phases for manufacture loss calculation
-        #     "attach_after_diffractive_index": 0,  # Insert after diffractive layer 0 (object -> material1)
-        # },
-        # {
-        #     "name": "Material2",
-        #     "num_size": 128*3,
-        #     "block_size": (3, 3),
-        #     "return_phases": False,
-        #     "attach_after_diffractive_index": 1,  # Insert after diffractive layer 1 (material1 -> material2)
-        # },
-        # {
-        #     "name": "Material3",
-        #     "num_size": 128*3,
-        #     "block_size": (3, 3),
-        #     "return_phases": False,
-        #     "attach_after_diffractive_index": 2,  # Insert after diffractive layer 2 (material2 -> material3)
-        # },
+        {
+            "name": "Material1",
+            "num_size": 128*3,  # number of (ONN neurons * block_size)
+            "block_size": (3, 3),  # simulation range of one ONN neuron
+            "return_phases": False,  # Switch: return phases for manufacture loss calculation
+            "attach_after_diffractive_index": 0,  # Insert after diffractive layer 0 (object -> material1)
+        },
+        {
+            "name": "Material2",
+            "num_size": 128*3,
+            "block_size": (3, 3),
+            "return_phases": False,
+            "attach_after_diffractive_index": 1,  # Insert after diffractive layer 1 (material1 -> material2)
+        },
+        {
+            "name": "Material3",
+            "num_size": 128*3,
+            "block_size": (3, 3),
+            "return_phases": False,
+            "attach_after_diffractive_index": 2,  # Insert after diffractive layer 2 (material2 -> material3)
+        },
     ],
 
     # ====== Virtual CNN layer ======
@@ -355,26 +355,26 @@ ENCODER_CONFIG = {
 # This chain controls the execution order of the optical simulation.
 # You can reorder, insert, or remove layers here without changing model code.
 OPTICAL_CHAIN = [
-    {"type": "source", "name": "SourceLayer"},
-    {"type": "diffractive", "name": "ObjectToLens1", "index": 0},
-    {"type": "lens", "name": "Lens1", "index": 0},
-    {"type": "diffractive", "name": "Lens1ToLens2", "index": 1},
-    {"type": "lens", "name": "Lens2", "index": 1},
-    {"type": "diffractive", "name": "Lens2ToCamera", "index": 2},
-    {"type": "sensor", "name": "SensorLayer"},
     # {"type": "source", "name": "SourceLayer"},
-    # {"type": "diffractive", "name": "ObjectToMaterial1", "index": 0},
-    # {"type": "material", "name": "Material1", "index": 0},
-    # {"type": "diffractive", "name": "Material1ToMaterial2", "index": 1},
-    # {"type": "material", "name": "Material2", "index": 1},
-    # {"type": "diffractive", "name": "Material2ToMaterial3", "index": 2},
-    # {"type": "material", "name": "Material3", "index": 2},
-    # {"type": "diffractive", "name": "Material3ToLens1", "index": 3},
+    # {"type": "diffractive", "name": "ObjectToLens1", "index": 0},
     # {"type": "lens", "name": "Lens1", "index": 0},
-    # {"type": "diffractive", "name": "Lens1ToLens2", "index": 4},
+    # {"type": "diffractive", "name": "Lens1ToLens2", "index": 1},
     # {"type": "lens", "name": "Lens2", "index": 1},
-    # {"type": "diffractive", "name": "Lens2ToCamera", "index": 5},
+    # {"type": "diffractive", "name": "Lens2ToCamera", "index": 2},
     # {"type": "sensor", "name": "SensorLayer"},
+    {"type": "source", "name": "SourceLayer"},
+    {"type": "diffractive", "name": "ObjectToMaterial1", "index": 0},
+    {"type": "material", "name": "Material1", "index": 0},
+    {"type": "diffractive", "name": "Material1ToMaterial2", "index": 1},
+    {"type": "material", "name": "Material2", "index": 1},
+    {"type": "diffractive", "name": "Material2ToMaterial3", "index": 2},
+    {"type": "material", "name": "Material3", "index": 2},
+    {"type": "diffractive", "name": "Material3ToLens1", "index": 3},
+    {"type": "lens", "name": "Lens1", "index": 0},
+    {"type": "diffractive", "name": "Lens1ToLens2", "index": 4},
+    {"type": "lens", "name": "Lens2", "index": 1},
+    {"type": "diffractive", "name": "Lens2ToCamera", "index": 5},
+    {"type": "sensor", "name": "SensorLayer"},
 ]
 ENCODER_CONFIG["OPTICAL_CHAIN"] = OPTICAL_CHAIN  #! Make the declarative chain available to ONN(config=ENCODER_CONFIG).
 if _v5 and V5_USE_V1_ONN:
