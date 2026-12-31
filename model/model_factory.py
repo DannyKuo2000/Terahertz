@@ -3,7 +3,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from experiment import DISTILLATION_MODES, V5_MODES, teacher_model_name
+from experiment import DISTILLATION_MODES, V5_METRICS, V5_MODES, teacher_model_name
 from .autoencoder import Autoencoder
 from .latent_interaction import (EncoderFusionStudent, InteractionStudent, LateFusionStudent,
                                  interaction_config, v3_config, v4_config)
@@ -176,7 +176,10 @@ class TeacherStudentModel(nn.Module):
         if self.v5:
             if self.fixed or not any(p.requires_grad for p in self.encoder.parameters()):
                 raise ValueError("V5 needs a trainable ONN. Enable material layers and set fixed_teacher_and_onn=False.")
-            self.schedule_teacher = mode in ("teacher_student_v5_1", "teacher_student_v5_3")
+            self.v5_metrics = V5_METRICS[mode]
+            self.schedule_teacher = mode in ("teacher_student_v5_1", "teacher_student_v5_3", "teacher_student_v5_4")
+            self.schedule_kd = mode == "teacher_student_v5_4"
+            self.feature_weight = settings.get("feature_distillation_weight", 0.05)
             self.total_steps = cfg.TRAINING_CONFIG["max_iterations"]
             self.local = LocalSupervision(self.v5) if mode in ("teacher_student_v5_2", "teacher_student_v5_3") else None
         if self.fixed:
@@ -211,6 +214,8 @@ class TeacherStudentModel(nn.Module):
         outputs = {}
         if self.v5:
             outputs["teacher_alpha"] = alpha
+            if self.schedule_kd:
+                outputs["kd_weight"] = self.feature_weight * self.v5.kd_scale(step, self.total_steps)
             if self.local is not None:
                 outputs["local_mse"], outputs["local_weight"] = self.local(energy, student, x, self.encoder, step)
         if self.v2:

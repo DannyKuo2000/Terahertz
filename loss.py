@@ -68,7 +68,9 @@ def distillation(outputs, target, criterion, cfg):
     pairs = outputs["features"]
     if pairs:
         feature_loss = sum(criterion.feature(s, t) for s, t in pairs.values()) / len(pairs)
-        loss = loss + settings.get("feature_distillation_weight", 0.05) * feature_loss
+        # Keep the adapters in the DDP graph even when the scheduled weight reaches zero.
+        weight = outputs.get("kd_weight", settings.get("feature_distillation_weight", 0.05))
+        loss = loss + weight * feature_loss
     if "local_mse" in outputs:
         loss = loss + outputs["local_weight"] * outputs["local_mse"]
     return loss

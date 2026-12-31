@@ -19,23 +19,26 @@ from experiment import V5_MODES, run_name, run_paths
 MODEL_CONFIG = {
     "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
     # standard | teacher_only | teacher_student | teacher_student_v2/v3/v4
-    # V5 直接填 "v5_1"（A）/ "v5_2"（B）/ "v5_3"（C），然後執行 python train.py
-    "training_mode": "v5_1",
+    # V5 直接填 "v5_1" / "v5_2" / "v5_3" / "v5_4"，然後執行 python train.py
+    "training_mode": "v5_4",
     "teacher_model_name": "NAFNet",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
     "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
 }
-if MODEL_CONFIG["training_mode"] in ("v5_1", "v5_2", "v5_3"):
+if "teacher_student_" + MODEL_CONFIG["training_mode"] in V5_MODES:
     MODEL_CONFIG["training_mode"] = "teacher_student_" + MODEL_CONFIG["training_mode"]
 _v5 = MODEL_CONFIG["training_mode"] in V5_MODES
 _v5_single = _v5 and int(os.environ.get("WORLD_SIZE", 1)) == 1
+_v5_4 = MODEL_CONFIG["training_mode"] == "teacher_student_v5_4"
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
 
-# 三組 V5 共用 V1 的 NAFNet 與蒸餾，無 LIM。只在 V5 啟用下列設定。
+# V5 共用 V1 的 NAFNet 與蒸餾，無 LIM。只在 V5 啟用下列設定。
 V5_USE_V1_ONN = True  # True 載入 V1 三層可訓練材料，False 使用下方自訂的 ENCODER_CONFIG
 V5_CONFIG = {
-    "decay_start": 0.20,  # A/C：Teacher → ONN 梯度在 20% 到 70% 更新步數間線性降到 0
+    "decay_start": 0.20,  # A/C/D：Teacher → ONN 梯度在 20% 到 70% 更新步數間線性降到 0
     "decay_end": 0.70,
+    "kd_decay_start": 0.70,  # 只有 v5_4：從 feature_distillation_weight 線性降至 0
+    "kd_decay_end": 0.90,
     "local_channels": 16,  # B/C：三層 3×3 CNN，僅訓練時使用
     "local_input_gain": 100.0,  # 只縮放局部 CNN 的輸入，不改變 Student / Teacher
     "local_weight": None,  # None 自動校準；填正數則用固定的局部 MSE 權重
@@ -471,6 +474,8 @@ TRAINING_CONFIG = {
     # 保留原實驗再重跑：改 experiment_name，指定原 checkpoint，保持模型、Teacher、訓練及凍結模式一致。
     "resume_training": False,  # True 自動讀取已完成的 epoch、更新次數及 optimizer 狀態
     "resume_checkpoint_path": "last" if _v5 else "best",  # "last" 最新、"best" 最佳，也可填 .pth 路徑
+    # v5_4 從 v5_1 分支時設 resume_training=True，將上一行的 "last" 換成下方路徑。之後續跑 v5_4 改回 "last"。
+    # "resume_checkpoint_path": "./checkpoints_weights/NAFNet_teacher_student_v5_1_NAFNetTeacher_ONN_v1/last_checkpoint.pth",
     # "resume_checkpoint_path": "./checkpoints_weights/NAFNet_teacher_student_NAFNetTeacher_ONN_v1/checkpoints/epoch336_loss0.0010_20261222_045451.pth",  # 取代上一行，可省略 ./checkpoints_weights/
     "reset_scheduler_on_resume": not _v5,  # V5 預設接續原排程
     "resume_learning_rate": None,  # None 沿用 checkpoint 的 LR。指定新值可填 3e-4 或 (200 / 40)**0.5 * 3e-4
@@ -484,10 +489,10 @@ TRAINING_CONFIG = {
     "num_workers": 3,  # using 0 in single GPU
     
     # === Memory and Time Optimization ===
-    "grad_accum_steps": 5 if _v5_single else 1,
+    "grad_accum_steps": 2 if _v5_single and _v5_4 else 1,  # v5_4 對齊 server 上 v5_1 的有效 batch 200
     
     # === Training hyperparameters ===
-    "global_batch_size": 40 if _v5_single else 200,
+    "global_batch_size": 100 if _v5_single else 200,
     "epochs": 5000,
     "max_iterations": 500_000,  # 累計更新上限（含已跑步數）。例如總共跑 500K 就填 500_000
 
@@ -500,7 +505,7 @@ TRAINING_CONFIG = {
 
     # Optimizer
     "optimizer": "AdamW",
-    "learning_rate": (200 / 40)**0.5 * 3e-4,  # original learning rate: 3e-4
+    "learning_rate": (200 / 40)**0.5 * 3e-4 if _v5_single and not _v5_4 else (200 / 40)**0.5 * 3e-4,
     "optimizer_params": {  # params for AdamW
         "betas": (0.9, 0.999),
         "weight_decay": 1e-4,

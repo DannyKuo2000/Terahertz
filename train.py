@@ -13,7 +13,7 @@ from tqdm import tqdm
 
 from checkpoints import fixed_mode, initialize_teacher, resume, resume_path, save_epoch
 from dataset import get_dataloaders
-from experiment import DISTILLATION_MODES, V5_MODES, parse_config, save_config, teacher_model_name
+from experiment import DISTILLATION_MODES, V5_METRICS, V5_MODES, parse_config, save_config, teacher_model_name
 from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model, teacher_config
 from shared_training_utils import init_distributed, log_epoch, psnr
@@ -111,7 +111,7 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
     if mode == "teacher_student_v2":
         extras = ("relation_loss", "stage_relation_loss")
     elif v5:
-        extras = ("teacher_alpha",) if mode == "teacher_student_v5_1" else ("teacher_alpha", "local_mse", "local_weight")
+        extras = V5_METRICS[mode]
     totals = torch.zeros(4 + len(extras), device=device, dtype=torch.float64)
     optimizer.zero_grad(set_to_none=True)
     batches = min(len(loader), (settings["max_iterations"] - step) * window)
@@ -217,7 +217,7 @@ def run(cfg, device):
             version = cfg.MODEL_CONFIG["training_mode"].split("_")[-1].upper()
             print(f"[{version}] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
         if core.v5:
-            print(f"[V5] model_seed={seed} schedule_teacher={core.schedule_teacher} "
+            print(f"[V5] model_seed={seed} schedule_teacher={core.schedule_teacher} schedule_kd={core.schedule_kd} "
                   f"local_readout={core.local is not None} | {core.v5}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)
@@ -285,8 +285,7 @@ def run(cfg, device):
             if rank == 0:
                 lr = optimizer.param_groups[0]["lr"]
                 if cfg.MODEL_CONFIG["training_mode"] in V5_MODES:
-                    local = f" local_mse={train[3]:.6g} local_weight={train[4]:.6g}" if core.local is not None else ""
-                    print(f"[V5] teacher_alpha={train[2]:.5f}{local}")
+                    print("[V5]", " ".join(f"{k}={v:.6g}" for k, v in zip(core.v5_metrics, train[2:])))
                 elif len(train) > 2:
                     print(f"[V2] relation_mse={train[2]:.6f} stage_relation_mse={train[3]:.6f}")
                 print(f"Epoch {epoch+1} | step={step}/{settings['max_iterations']} | "

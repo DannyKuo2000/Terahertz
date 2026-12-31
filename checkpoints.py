@@ -7,7 +7,7 @@ from shared_training_utils import capture_rng_state, restore_training_state
 import torch
 
 from experiment import DISTILLATION_MODES, V5_MODES, teacher_model_name
-from model.optical_supervision import v5_config
+from model.optical_supervision import v5_checkpoint_config
 from model.latent_interaction import interaction_config, v3_config, v4_config
 from loss import loss_names
 from model.model_factory import build_student, teacher_config
@@ -153,7 +153,18 @@ def resume(cfg, model, optimizer, scheduler):
         raise ValueError("Cannot resume across frozen/joint modes. For stage 2 use teacher_checkpoint_path.")
     previous = checkpoint.get("model_config", {})
     mode = cfg.MODEL_CONFIG["training_mode"]
+    source_mode = previous.get("training_mode", mode)
+    branch = source_mode == "teacher_student_v5_1" and mode == "teacher_student_v5_4"
+    if branch:
+        if "global_step" not in checkpoint or "optimizer_state_dict" not in checkpoint:
+            raise ValueError("V5_4 branching requires a full V5_1 checkpoint with global_step and optimizer state.")
+        if settings.get("use_scheduler") and not settings.get("reset_scheduler_on_resume") and "scheduler_state_dict" not in checkpoint:
+            raise ValueError("V5_1 checkpoint is missing scheduler state.")
+        if Path(settings["checkpoints_weights_save_dir"]).resolve() in path.resolve().parents:
+            raise ValueError("Choose a separate V5_4 output directory to preserve V5_1.")
     for key in ("training_mode", "model_name"):
+        if key == "training_mode" and branch:
+            continue
         if key == "model_name" and mode == "teacher_only":
             continue  # The student setting has no effect on this checkpoint.
         if key in previous and previous[key].lower() != cfg.MODEL_CONFIG[key].lower():
@@ -164,7 +175,7 @@ def resume(cfg, model, optimizer, scheduler):
         raise ValueError("Checkpoint V3_CONFIG does not match this experiment.")
     if mode == "teacher_student_v4" and checkpoint.get("v4_config") != vars(v4_config(cfg)):
         raise ValueError("Checkpoint V4_CONFIG does not match this experiment.")
-    if mode in V5_MODES and checkpoint.get("v5_config") != vars(v5_config(cfg)):
+    if mode in V5_MODES and checkpoint.get("v5_config") != v5_checkpoint_config(cfg, source_mode):
         raise ValueError("Checkpoint V5_CONFIG does not match this experiment.")
     if previous and (mode in DISTILLATION_MODES or mode == "teacher_only"):
         if teacher_model_name(previous) != teacher_model_name(cfg.MODEL_CONFIG):
@@ -172,6 +183,10 @@ def resume(cfg, model, optimizer, scheduler):
     checkpoint["model_state_dict"] = _remove_prefix(checkpoint["model_state_dict"], "module.")
     reset = settings.get("reset_scheduler_on_resume", False)
     progress = restore_training_state(checkpoint, model, optimizer, None if reset else scheduler)
+    if branch:
+        # V5_1's best model lives in a separate run. Save a new best for this branch.
+        progress = (*progress[:2], float("inf"))
+        print("[Resume] V5_1 -> V5_4. Keeping global_step and starting a new best-loss comparison.")
     previous_losses = checkpoint.get("loss_config")
     if previous_losses:
         key = "student_loss" if mode in DISTILLATION_MODES else "teacher_loss" if mode == "teacher_only" else "loss"
@@ -204,7 +219,7 @@ def save_epoch(cfg, model, optimizer, scheduler, epoch, step, val_loss, best_los
     if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v4":
         checkpoint["v4_config"] = vars(v4_config(cfg))
     if cfg.MODEL_CONFIG["training_mode"] in V5_MODES:
-        checkpoint["v5_config"] = vars(v5_config(cfg))
+        checkpoint["v5_config"] = v5_checkpoint_config(cfg, cfg.MODEL_CONFIG["training_mode"])
     if scheduler is not None:
         checkpoint["scheduler_state_dict"] = scheduler.state_dict()
     if improved:

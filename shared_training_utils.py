@@ -39,8 +39,10 @@ def restore_rng_state(state):
     if state.get("torch") is not None:
         torch.set_rng_state(torch.as_tensor(state["torch"], dtype=torch.uint8, device="cpu").contiguous())
     if torch.cuda.is_available() and state.get("cuda") is not None:
+        # Server checkpoints may contain RNG states for more GPUs than are visible here.
+        visible = state["cuda"][:torch.cuda.device_count()]
         torch.cuda.set_rng_state_all([torch.as_tensor(rng, dtype=torch.uint8, device="cpu").contiguous()
-                                      for rng in state["cuda"]])
+                                      for rng in visible])
 
 
 def save_training_checkpoint(path, state):
@@ -88,10 +90,7 @@ def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples
         "train/PSNR": psnr(train_mse), "val/PSNR": psnr(val_mse),
     }
     if getattr(model, "v5", None):
-        values["v5/teacher_alpha"] = train[2]
-        if model.local is not None:
-            values["v5/local_mse"] = train[3]
-            values["v5/local_weight"] = train[4]
+        values.update({f"v5/{key}": value for key, value in zip(model.v5_metrics, train[2:])})
     elif len(train) > 2:
         values["train/relation_mse"] = train[2]
         values["train/stage_relation_mse"] = train[3]

@@ -5,7 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-V5_MODES = ("teacher_student_v5_1", "teacher_student_v5_2", "teacher_student_v5_3")
+V5_METRICS = {
+    "teacher_student_v5_1": ("teacher_alpha",),
+    "teacher_student_v5_2": ("teacher_alpha", "local_mse", "local_weight"),
+    "teacher_student_v5_3": ("teacher_alpha", "local_mse", "local_weight"),
+    "teacher_student_v5_4": ("teacher_alpha", "kd_weight"),
+}
+V5_MODES = tuple(V5_METRICS)
 DISTILLATION_MODES = ("teacher_student", "teacher_student_v2", "teacher_student_v3", "teacher_student_v4", *V5_MODES)
 
 

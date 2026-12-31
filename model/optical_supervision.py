@@ -1,4 +1,4 @@
-"""Training-only interventions for the three V5 optical co-design experiments."""
+"""Training-only interventions for the V5 optical co-design experiments."""
 import math
 from dataclasses import dataclass
 from typing import Optional
@@ -13,6 +13,8 @@ from torch.nn import functional as F
 class V5Config:
     decay_start: float = 0.2
     decay_end: float = 0.7
+    kd_decay_start: float = 0.7
+    kd_decay_end: float = 0.9
     local_channels: int = 16
     local_input_gain: float = 100.0
     local_weight: Optional[float] = None
@@ -23,6 +25,8 @@ class V5Config:
     def __post_init__(self):
         if not 0 <= self.decay_start < self.decay_end <= 1:
             raise ValueError("V5 requires 0 <= decay_start < decay_end <= 1.")
+        if not 0 <= self.kd_decay_start < self.kd_decay_end <= 1:
+            raise ValueError("V5_4 requires 0 <= kd_decay_start < kd_decay_end <= 1.")
         for key in ("local_channels", "calibration_interval"):
             if type(getattr(self, key)) is not int or getattr(self, key) < 1:
                 raise ValueError(f"V5 {key} must be a positive integer.")
@@ -34,16 +38,30 @@ class V5Config:
                 raise ValueError(f"V5 {key} must be positive and finite.")
 
     def teacher_scale(self, step, total):
-        progress = step / total
-        if progress <= self.decay_start:
-            return 1.0
-        if progress >= self.decay_end:
-            return 0.0
-        return (self.decay_end - progress) / (self.decay_end - self.decay_start)
+        return _linear_decay(step / total, self.decay_start, self.decay_end)
+
+    def kd_scale(self, step, total):
+        return _linear_decay(step / total, self.kd_decay_start, self.kd_decay_end)
+
+
+def _linear_decay(progress, start, end):
+    if progress <= start:
+        return 1.0
+    if progress >= end:
+        return 0.0
+    return (end - progress) / (end - start)
 
 
 def v5_config(cfg):
     return V5Config(**getattr(cfg, "V5_CONFIG", {}))
+
+
+def v5_checkpoint_config(cfg, mode):
+    # Keep the original V5_1–3 checkpoint format, including for a V5_1 branch.
+    options = vars(v5_config(cfg)).copy()
+    if mode != "teacher_student_v5_4":
+        del options["kd_decay_start"], options["kd_decay_end"]
+    return options
 
 
 def scale_teacher_gradient(field, alpha):
