@@ -45,6 +45,17 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(self.opt.param_groups[0]["lr"], self.lr)
         self.assertEqual(self.opt.state[self.model.weight]["step"].item(), 5)
 
+    def test_disable_history_keeps_best_and_last(self):
+        root = self.root.parent / "size_comparison"
+        self.settings.update(checkpoints_weights_save_dir=str(root), save_best_history=False)
+        save_epoch(self.cfg, self.model, self.opt, None, 2, 5, 0.1, 0.1, True)
+        save_epoch(self.cfg, self.model, self.opt, None, 3, 6, 0.2, 0.1, False)
+        self.assertEqual({p.name for p in root.iterdir()}, {
+            "best_model.pth", "best_checkpoint.pth", "last_model.pth", "last_checkpoint.pth"})
+        for tag, step in [("best", 5), ("last", 6)]:
+            state = torch.load(root / f"{tag}_checkpoint.pth", map_location="cpu", weights_only=False)
+            self.assertEqual(state["global_step"], step)
+
     def test_restart_at_override_lr_until_cumulative_limit(self):
         self.settings.update(resume_checkpoint_path="best", max_iterations=15,
                              reset_scheduler_on_resume=True, resume_learning_rate=0.0003)

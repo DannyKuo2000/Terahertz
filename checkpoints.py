@@ -222,7 +222,7 @@ def save_epoch(cfg, model, optimizer, scheduler, epoch, step, val_loss, best_los
         checkpoint["v5_config"] = v5_checkpoint_config(cfg, cfg.MODEL_CONFIG["training_mode"])
     if scheduler is not None:
         checkpoint["scheduler_state_dict"] = scheduler.state_dict()
-    if improved:
+    if improved and settings.get("save_best_history", True):
         stamp = time.strftime("%Y%m%d_%H%M%S")
         filename = f"epoch{epoch+1}_loss{val_loss:.4f}_{stamp}.pth"
         for folder, data in (("weights", weights), ("checkpoints", checkpoint)):

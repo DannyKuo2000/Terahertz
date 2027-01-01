@@ -12,6 +12,7 @@
 '''
 import os
 from copy import deepcopy
+from math import gcd
 
 from experiment import V5_MODES, run_name, run_paths
 
@@ -30,6 +31,27 @@ if "teacher_student_" + MODEL_CONFIG["training_mode"] in V5_MODES:
 _v5 = MODEL_CONFIG["training_mode"] in V5_MODES
 _v5_single = _v5 and int(os.environ.get("WORLD_SIZE", 1)) == 1
 _v5_4 = MODEL_CONFIG["training_mode"] == "teacher_student_v5_4"
+
+# V5 尺寸對照。首次請從頭訓練，測試時使用相同的兩個選項。
+NAFNET_SIZE = "small"  # small | SIDD32 | SIDD64 | GoPro32 | GoPro64
+NAFNET_SCALE_TEACHER = False  # False 只放大 Student，True 兩邊一起放大
+_small_nafnet = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_blk_nums=[1, 2, 1, 1])
+NAFNET_CONFIG = _small_nafnet.copy()
+_large_nafnet = NAFNET_SIZE != "small"
+if _large_nafnet:
+    if not _v5 or MODEL_CONFIG["model_name"] != "NAFNet":
+        raise ValueError("Use a NAFNet V5 training mode for the NAFNet size comparison.")
+    # 官方 options/train 下的寬度與各階段深度。保留 THz 的輸入、padding 和 pooling。
+    if NAFNET_SIZE in ("SIDD32", "SIDD64"):
+        NAFNET_CONFIG = dict(width=int(NAFNET_SIZE[-2:]), middle_blk_num=12,
+                             enc_blk_nums=[2, 2, 4, 8], dec_blk_nums=[2, 2, 2, 2])
+    elif NAFNET_SIZE in ("GoPro32", "GoPro64"):
+        NAFNET_CONFIG = dict(width=int(NAFNET_SIZE[-2:]), middle_blk_num=1,
+                             enc_blk_nums=[1, 1, 1, 28], dec_blk_nums=[1, 1, 1, 1])
+    else:
+        raise ValueError("NAFNET_SIZE must be small, SIDD32, SIDD64, GoPro32 or GoPro64.")
+    _scope = "both" if NAFNET_SCALE_TEACHER else "student"
+    MODEL_CONFIG["experiment_name"] += f"_{NAFNET_SIZE}_{_scope}"
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
 
 # V5 共用 V1 的 NAFNet 與蒸餾，無 LIM。只在 V5 啟用下列設定。
@@ -62,8 +84,7 @@ V2_CONFIG = {
     "stage_relation_weight": 0.005, # 設 0 取消各層的區塊關係蒸餾
 }
 
-# 各 baseline 的灰階 decoder 約 46 萬個可訓練參數。
-NAFNET_CONFIG = dict(width=8, middle_blk_num=2, enc_blk_nums=[1, 2, 2, 2], dec_blk_nums=[1, 2, 1, 1])
+# 其餘 baseline 的灰階 decoder 約 46 萬個可訓練參數。
 SWINIR_CONFIG = dict(img_size=104, window_size=8, embed_dim=64, depths=[2] * 4, num_heads=[4] * 4, mlp_ratio=2)
 MPRNET_CONFIG = dict(n_feat=20, scale_unetfeats=4, scale_orsnetfeats=8, num_cab=2)
 FFTFORMER_CONFIG = dict(dim=12, num_blocks=[2, 2, 3], num_refinement_blocks=4)
@@ -434,7 +455,7 @@ TEACHER_RUN = run_name(dict(MODEL_CONFIG, training_mode="teacher_only"))
 TEACHER_CONFIG = {
     "teacher_checkpoint_path": f"./checkpoints_weights/{TEACHER_RUN}/best_model.pth",
     "teacher_use_energy": True,  # False: [amplitude, sin(phase), cos(phase)], True:  [energy=amplitude**2, sin(phase), cos(phase)]
-    "teacher_nafnet": {},  # 沿用 NAFNET_CONFIG，可局部覆寫，例如 {"width": 16}
+    "teacher_nafnet": _small_nafnet.copy() if _large_nafnet and not NAFNET_SCALE_TEACHER else {},
     # 以下 dim、heads 和 block 設定僅供 Restormer Teacher 使用。
     "teacher_dim": 16,  #! dim in each layer: teacher_dim, teacher_dim*2, teacher_dim*4, teacher_dim*8
     # Attention heads for teacher at levels 1/2/3/latent.
@@ -524,6 +545,16 @@ TRAINING_CONFIG = {
     "shift_consistency_max_pixels": 5,
 }
 
+if _large_nafnet:
+    # 每次更新仍使用 200 張。多卡時 global_batch_size 需能被 WORLD_SIZE 整除。
+    _per_gpu = 20 if NAFNET_CONFIG["width"] == 32 else 5
+    _world = int(os.environ.get("WORLD_SIZE", 1))
+    if 200 % _world:
+        raise ValueError("For an effective batch of 200, WORLD_SIZE must divide 200.")
+    _batch = gcd(200, _per_gpu * _world)
+    TRAINING_CONFIG.update(global_batch_size=_batch, grad_accum_steps=200 // _batch,
+                           save_best_history=False)  # 保留 best 和 last，避免大量歷史權重占滿磁碟
+
 # --------------------------------------------------
 # Testing Configuration
 # --------------------------------------------------
@@ -532,7 +563,7 @@ TESTING_CONFIG = {
     "distributed": False,
     "ddp_store_path": None,
     "num_workers": 0,  # using 0 in single GPU
-    "batch_size": 128,
+    "batch_size": 20 if _large_nafnet else 128,
 
     # === Binary-output evaluation ===
     #!  When enabled, reconstruction output is thresholded before MSE/PSNR/SSIM.
