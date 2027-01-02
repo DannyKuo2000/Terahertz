@@ -14,23 +14,33 @@ import os
 from copy import deepcopy
 from math import gcd
 
-from experiment import V5_MODES, run_name, run_paths
+from experiment import OPTICAL_MODES, V6_1, run_name, run_paths
 
 # 改這裡即可切換 train.py 和 test.py。不同模型與模式自動分開存檔。
 MODEL_CONFIG = {
     "model_name": "NAFNet",           # Restormer | NAFNet | SwinIR | MPRNet | FFTformer
     # standard | teacher_only | teacher_student | teacher_student_v2/v3/v4
-    # V5 直接填 "v5_1" / "v5_2" / "v5_3" / "v5_4"，然後執行 python train.py
-    "training_mode": "v5_4",
+    # 直接填 "v5_1" / "v5_2" / "v5_3" / "v5_4" / "v6_1"，然後執行 python train.py
+    "training_mode": "v6_1",
     "teacher_model_name": "NAFNet",     # auto | Restormer | NAFNet，auto 在 model_name 為 NAFNet 時用 NAFNet，其餘用 Restormer
     "fixed_teacher_and_onn": False,    # 兩種蒸餾模式共用，第二階段才開啟
     "experiment_name": "ONN_v1",  # 同模型重跑新實驗請改版本
 }
-if "teacher_student_" + MODEL_CONFIG["training_mode"] in V5_MODES:
+if "teacher_student_" + MODEL_CONFIG["training_mode"] in OPTICAL_MODES:
     MODEL_CONFIG["training_mode"] = "teacher_student_" + MODEL_CONFIG["training_mode"]
-_v5 = MODEL_CONFIG["training_mode"] in V5_MODES
+_v5 = MODEL_CONFIG["training_mode"] in OPTICAL_MODES  # V6_1 共用 V5 的光學與訓練設定
 _v5_single = _v5 and int(os.environ.get("WORLD_SIZE", 1)) == 1
 _v5_4 = MODEL_CONFIG["training_mode"] == "teacher_student_v5_4"
+_v6_1 = MODEL_CONFIG["training_mode"] == V6_1
+
+# 只有 V6_1 使用。每張圖在進 ONN 前平移，平移後的圖同時作為 GT。
+V6_CONFIG = {
+    "shift_probability": 0.5,  # 其餘保留原圖。平移時上、下、左、右各等機率 1 px，空白補零
+    "shift_val_interval": 10,  # 每 N 個 epoch 和最後一輪額外驗證。0 關閉
+    "shift_val_samples": 768,  # 固定驗證子集，四周各留 2 px 空白
+    "shift_val_seed": 122,
+    "shift_val_batch_size": 64,  # 沿用位移診斷的推論批次，與訓練 batch 無關
+}
 
 # V5 尺寸對照。首次請從頭訓練，測試時使用相同的兩個選項。
 NAFNET_SIZE = "small"  # small | SIDD32 | SIDD64 | GoPro32 | GoPro64
@@ -54,7 +64,7 @@ if _large_nafnet:
     MODEL_CONFIG["experiment_name"] += f"_{NAFNET_SIZE}_{_scope}"
 TRAIN_PATHS, TEST_PATHS = run_paths(MODEL_CONFIG)
 
-# V5 共用 V1 的 NAFNet 與蒸餾，無 LIM。只在 V5 啟用下列設定。
+# V5 / V6_1 共用 V1 的 NAFNet 與蒸餾，無 LIM。
 V5_USE_V1_ONN = True  # True 載入 V1 三層可訓練材料，False 使用下方自訂的 ENCODER_CONFIG
 V5_CONFIG = {
     "decay_start": 0.20,  # A/C/D：Teacher → ONN 梯度在 20% 到 70% 更新步數間線性降到 0
@@ -473,6 +483,11 @@ RESTORMER_261106_CONFIG = {**RESTORMER_CONFIG, **TEACHER_CONFIG, "fixed_teacher_
 # --------------------------------------------------
 # Training Configuration
 # --------------------------------------------------
+_batch_size, _accum_steps = 200, 1
+if _v5_single:
+    _batch_size, _accum_steps = 100, (2 if _v5_4 else 1)
+    if _v6_1:
+        _batch_size, _accum_steps = 40, 5  # 與 server 上 V5_1 的單卡設定一致
 TRAINING_CONFIG = {    
     # ====== Save path & model setting ======
     **TRAIN_PATHS,  # 權重、TensorBoard、CSV 和續訓路徑
@@ -510,10 +525,10 @@ TRAINING_CONFIG = {
     "num_workers": 3,  # using 0 in single GPU
     
     # === Memory and Time Optimization ===
-    "grad_accum_steps": 2 if _v5_single and _v5_4 else 1,  # v5_4 對齊 server 上 v5_1 的有效 batch 200
+    "grad_accum_steps": _accum_steps,
     
     # === Training hyperparameters ===
-    "global_batch_size": 100 if _v5_single else 200,
+    "global_batch_size": _batch_size,
     "epochs": 5000,
     "max_iterations": 500_000,  # 累計更新上限（含已跑步數）。例如總共跑 500K 就填 500_000
 
@@ -526,7 +541,7 @@ TRAINING_CONFIG = {
 
     # Optimizer
     "optimizer": "AdamW",
-    "learning_rate": (200 / 40)**0.5 * 3e-4 if _v5_single and not _v5_4 else (200 / 40)**0.5 * 3e-4,
+    "learning_rate": (200 / 40)**0.5 * 3e-4,
     "optimizer_params": {  # params for AdamW
         "betas": (0.9, 0.999),
         "weight_decay": 1e-4,

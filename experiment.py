@@ -12,7 +12,11 @@ V5_METRICS = {
     "teacher_student_v5_4": ("teacher_alpha", "kd_weight"),
 }
 V5_MODES = tuple(V5_METRICS)
-DISTILLATION_MODES = ("teacher_student", "teacher_student_v2", "teacher_student_v3", "teacher_student_v4", *V5_MODES)
+V6_1 = "teacher_student_v6_1"
+# V6_1 keeps the V5_1 optical objective and changes only the training images.
+OPTICAL_METRICS = {**V5_METRICS, V6_1: V5_METRICS["teacher_student_v5_1"]}
+OPTICAL_MODES = tuple(OPTICAL_METRICS)
+DISTILLATION_MODES = ("teacher_student", "teacher_student_v2", "teacher_student_v3", "teacher_student_v4", *OPTICAL_MODES)
 
 
 def concertormer_defaults():

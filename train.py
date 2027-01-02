@@ -13,10 +13,13 @@ from tqdm import tqdm
 
 from checkpoints import fixed_mode, initialize_teacher, resume, resume_path, save_epoch
 from dataset import get_dataloaders
-from experiment import DISTILLATION_MODES, V5_METRICS, V5_MODES, parse_config, save_config, teacher_model_name
+from experiment import (DISTILLATION_MODES, OPTICAL_METRICS, OPTICAL_MODES, V6_1,
+                        parse_config, save_config, teacher_model_name)
 from loss import build_criterion, compute_loss, loss_names
 from model.model_factory import build_model, teacher_config
 from shared_training_utils import init_distributed, log_epoch, psnr
+from shift_augmentation import (SHIFT_KEYS, check_shift_settings, random_shift, shift_generator,
+                                validate_shifts, validation_subset)
 
 
 def setup_device(settings):
@@ -106,12 +109,14 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
     if window < 1:
         raise ValueError("grad_accum_steps must be positive")
     mode = cfg.MODEL_CONFIG["training_mode"]
-    v5 = mode in V5_MODES
+    optical = mode in OPTICAL_MODES
+    if mode == V6_1:
+        generator = shift_generator(device, settings.get("model_seed"), step)
     extras = ()
     if mode == "teacher_student_v2":
         extras = ("relation_loss", "stage_relation_loss")
-    elif v5:
-        extras = V5_METRICS[mode]
+    elif optical:
+        extras = OPTICAL_METRICS[mode]
     totals = torch.zeros(4 + len(extras), device=device, dtype=torch.float64)
     optimizer.zero_grad(set_to_none=True)
     batches = min(len(loader), (settings["max_iterations"] - step) * window)
@@ -119,7 +124,10 @@ def train_epoch(cfg, model, loader, criterion, optimizer, scheduler, device, ste
     with tqdm(total=batches, disable=not main_rank) as progress:
         for batch, (images, _) in enumerate(loader, 1):
             images = images.to(device)
-            outputs = model(images, step=step) if v5 else model(images)
+            if mode == V6_1:
+                # One shared tensor for the optical input, both GT losses and train PSNR.
+                images = random_shift(images, cfg.V6_CONFIG["shift_probability"], generator)
+            outputs = model(images, step=step) if optical else model(images)
             loss = compute_loss(outputs, images, criterion, cfg)
             loss.backward()
             accumulate(totals, loss, outputs["output"], outputs.get("target", images))
@@ -178,7 +186,11 @@ def dry_run(cfg, model, criterion, device, step=0):
     size = cfg.DATASET_CONFIG.get("center_crop") or cfg.DATASET_CONFIG["resize"]
     shape = (size, size) if isinstance(size, int) else size
     images = torch.rand(1, 1, *shape, device=device)
-    outputs = model(images, step=step) if cfg.MODEL_CONFIG["training_mode"] in V5_MODES else model(images)
+    mode = cfg.MODEL_CONFIG["training_mode"]
+    if mode == V6_1:
+        generator = shift_generator(device, cfg.TRAINING_CONFIG.get("model_seed"), step)
+        images = random_shift(images, cfg.V6_CONFIG["shift_probability"], generator)
+    outputs = model(images, step=step) if mode in OPTICAL_MODES else model(images)
     loss = compute_loss(outputs, images, criterion, cfg)
     loss.backward()
     if not torch.isfinite(loss):
@@ -191,6 +203,10 @@ def dry_run(cfg, model, criterion, device, step=0):
 
 def run(cfg, device):
     settings = cfg.TRAINING_CONFIG
+    mode = cfg.MODEL_CONFIG["training_mode"]
+    version = "V6_1" if mode == V6_1 else "V5"
+    if mode == V6_1:
+        check_shift_settings(cfg.V6_CONFIG)
     rank = dist.get_rank() if dist.is_initialized() else 0
     world = dist.get_world_size() if dist.is_initialized() else 1
     if rank == 0:
@@ -217,7 +233,7 @@ def run(cfg, device):
             version = cfg.MODEL_CONFIG["training_mode"].split("_")[-1].upper()
             print(f"[{version}] {block.options} | extra student params={sum(p.numel() for p in block.parameters()):,}")
         if core.v5:
-            print(f"[V5] model_seed={seed} schedule_teacher={core.schedule_teacher} schedule_kd={core.schedule_kd} "
+            print(f"[{version}] model_seed={seed} schedule_teacher={core.schedule_teacher} schedule_kd={core.schedule_kd} "
                   f"local_readout={core.local is not None} | {core.v5}")
     if fixed_mode(cfg) and not settings.get("resume_training"):
         initialize_teacher(core, cfg)
@@ -246,12 +262,21 @@ def run(cfg, device):
     purge = tensorboard_purge_step(settings, start)
     if rank == 0:
         remaining = settings["max_iterations"] - step
+        if mode == V6_1:
+            accumulation = settings.get("grad_accum_steps", 1)
+            print(f"[V6_1] {cfg.V6_CONFIG} | global_batch={batch} accumulation={accumulation} "
+                  f"effective_batch={batch * accumulation}")
         print(f"[Training] next_epoch={start + 1} | step={step}/{settings['max_iterations']} "
               f"| remaining_updates={remaining} | lr={optimizer.param_groups[0]['lr']:.10g} "
               f"| scheduler={type(scheduler).__name__ if scheduler else 'off'} "
               f"| T_max={getattr(scheduler, 'T_max', None)} | tensorboard_purge_step={purge}")
     if cfg.dry_run:
         return dry_run(cfg, model, criterion, device, step)
+
+    shift_subset = None
+    if mode == V6_1 and cfg.V6_CONFIG["shift_val_interval"]:
+        shift_subset = validation_subset(valid_loader.dataset, cfg.V6_CONFIG["shift_val_samples"],
+                                         cfg.V6_CONFIG["shift_val_seed"])
 
     writer = None
     if rank == 0:
@@ -282,16 +307,25 @@ def run(cfg, device):
                 scheduler.step(val[0])
             improved = val[0] < best
             best = min(best, val[0])
+            shift_metrics = None
+            if mode == V6_1:
+                shift_metrics = dict.fromkeys(SHIFT_KEYS)
+                final = step >= settings["max_iterations"] or epoch + 1 == settings["epochs"]
+                if shift_subset is not None and (final or (epoch + 1) % cfg.V6_CONFIG["shift_val_interval"] == 0):
+                    shift_metrics = validate_shifts(core, shift_subset, cfg.V6_CONFIG["shift_val_batch_size"], device)
+                    if rank == 0:
+                        print("[Shift Val]", " ".join(f"{k}={v:.4f}" for k, v in shift_metrics.items()
+                                                      if v is not None))
             if rank == 0:
                 lr = optimizer.param_groups[0]["lr"]
-                if cfg.MODEL_CONFIG["training_mode"] in V5_MODES:
-                    print("[V5]", " ".join(f"{k}={v:.6g}" for k, v in zip(core.v5_metrics, train[2:])))
+                if mode in OPTICAL_MODES:
+                    print(f"[{version}]", " ".join(f"{k}={v:.6g}" for k, v in zip(core.v5_metrics, train[2:])))
                 elif len(train) > 2:
                     print(f"[V2] relation_mse={train[2]:.6f} stage_relation_mse={train[3]:.6f}")
                 print(f"Epoch {epoch+1} | step={step}/{settings['max_iterations']} | "
                       f"loss={train[0]:.6f} val={val[0]:.6f} MSE={val[1]:.6e} "
                       f"train_PSNR={psnr(train[1]):.4f} dB val_PSNR={psnr(val[1]):.4f} dB LR={lr:.12e}")
-                log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, core)
+                log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, core, shift_metrics)
                 save_epoch(cfg, core, optimizer, scheduler, epoch, step, val[0], best, improved)
     finally:
         if writer is not None:

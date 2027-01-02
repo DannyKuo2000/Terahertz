@@ -1,7 +1,7 @@
 """Mode-specific objectives. Validation always measures the main output."""
 from torch import nn
 
-from experiment import DISTILLATION_MODES, V5_MODES
+from experiment import DISTILLATION_MODES, OPTICAL_MODES
 from model.latent_interaction import interaction_config
 from model.model_factory import teacher_config
 
@@ -89,7 +89,7 @@ OBJECTIVES = {
     "teacher_student_v2": interaction_distillation,
     "teacher_student_v3": distillation,
     "teacher_student_v4": distillation,
-    **{mode: distillation for mode in V5_MODES},
+    **{mode: distillation for mode in OPTICAL_MODES},
 }
 
 

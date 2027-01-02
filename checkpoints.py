@@ -6,7 +6,7 @@ from shared_training_utils import capture_rng_state, restore_training_state
 
 import torch
 
-from experiment import DISTILLATION_MODES, V5_MODES, teacher_model_name
+from experiment import DISTILLATION_MODES, OPTICAL_MODES, V6_1, teacher_model_name
 from model.optical_supervision import v5_checkpoint_config
 from model.latent_interaction import interaction_config, v3_config, v4_config
 from loss import loss_names
@@ -175,8 +175,10 @@ def resume(cfg, model, optimizer, scheduler):
         raise ValueError("Checkpoint V3_CONFIG does not match this experiment.")
     if mode == "teacher_student_v4" and checkpoint.get("v4_config") != vars(v4_config(cfg)):
         raise ValueError("Checkpoint V4_CONFIG does not match this experiment.")
-    if mode in V5_MODES and checkpoint.get("v5_config") != v5_checkpoint_config(cfg, source_mode):
+    if mode in OPTICAL_MODES and checkpoint.get("v5_config") != v5_checkpoint_config(cfg, source_mode):
         raise ValueError("Checkpoint V5_CONFIG does not match this experiment.")
+    if mode == V6_1 and checkpoint.get("v6_config", {}).get("shift_probability") != cfg.V6_CONFIG["shift_probability"]:
+        raise ValueError("Checkpoint shift_probability does not match this V6_1 experiment.")
     if previous and (mode in DISTILLATION_MODES or mode == "teacher_only"):
         if teacher_model_name(previous) != teacher_model_name(cfg.MODEL_CONFIG):
             raise ValueError("Checkpoint teacher_model_name does not match the selected experiment")
@@ -218,8 +220,10 @@ def save_epoch(cfg, model, optimizer, scheduler, epoch, step, val_loss, best_los
         checkpoint["v3_config"] = vars(v3_config(cfg))
     if cfg.MODEL_CONFIG["training_mode"] == "teacher_student_v4":
         checkpoint["v4_config"] = vars(v4_config(cfg))
-    if cfg.MODEL_CONFIG["training_mode"] in V5_MODES:
+    if cfg.MODEL_CONFIG["training_mode"] in OPTICAL_MODES:
         checkpoint["v5_config"] = v5_checkpoint_config(cfg, cfg.MODEL_CONFIG["training_mode"])
+    if cfg.MODEL_CONFIG["training_mode"] == V6_1:
+        checkpoint["v6_config"] = cfg.V6_CONFIG
     if scheduler is not None:
         checkpoint["scheduler_state_dict"] = scheduler.state_dict()
     if improved and settings.get("save_best_history", True):

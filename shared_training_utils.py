@@ -77,7 +77,7 @@ def psnr(mse):
     return -10 * math.log10(mse) if mse > 0 else float("inf")
 
 
-def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, model):
+def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples, model, shift_metrics=None):
     train_loss, train_mse = train[:2]
     val_loss, val_mse = val
     allocated = reserved = 0
@@ -90,10 +90,13 @@ def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples
         "train/PSNR": psnr(train_mse), "val/PSNR": psnr(val_mse),
     }
     if getattr(model, "v5", None):
-        values.update({f"v5/{key}": value for key, value in zip(model.v5_metrics, train[2:])})
+        prefix = "v6" if shift_metrics is not None else "v5"
+        values.update({f"{prefix}/{key}": value for key, value in zip(model.v5_metrics, train[2:])})
     elif len(train) > 2:
         values["train/relation_mse"] = train[2]
         values["train/stage_relation_mse"] = train[3]
+    if shift_metrics is not None:
+        values.update(shift_metrics)
     if settings.get("csv_log_enabled", True):
         path = Path(settings.get("csv_log_path") or
                     Path(settings["checkpoints_weights_save_dir"]) / "training_log.csv")
@@ -120,7 +123,8 @@ def log_epoch(writer, settings, epoch, train, val, seconds, lr, device, examples
     for i, gamma in enumerate(getattr(decoder, "refinement_recovery_gammas", ())):
         values[f"hf_recovery/gamma_{i+1}"] = gamma.item()
     for key, value in values.items():
-        writer.add_scalar(key, value, epoch)
+        if value is not None:
+            writer.add_scalar(key, value, epoch)
     if examples is not None:
         for key, batch in zip(("input", "output"), examples):
             grid = make_grid(batch.detach().cpu(), normalize=True, scale_each=True)

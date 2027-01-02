@@ -3,7 +3,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from experiment import DISTILLATION_MODES, V5_METRICS, V5_MODES, teacher_model_name
+from experiment import DISTILLATION_MODES, OPTICAL_METRICS, OPTICAL_MODES, V6_1, teacher_model_name
 from .autoencoder import Autoencoder
 from .latent_interaction import (EncoderFusionStudent, InteractionStudent, LateFusionStudent,
                                  interaction_config, v3_config, v4_config)
@@ -172,12 +172,12 @@ class TeacherStudentModel(nn.Module):
         self.teacher_use_energy = settings.get("teacher_use_energy", False)
         self.fixed = cfg.MODEL_CONFIG.get("fixed_teacher_and_onn", False)
         mode = cfg.MODEL_CONFIG["training_mode"]
-        self.v5 = v5_config(cfg) if mode in V5_MODES else None
+        self.v5 = v5_config(cfg) if mode in OPTICAL_MODES else None
         if self.v5:
             if self.fixed or not any(p.requires_grad for p in self.encoder.parameters()):
                 raise ValueError("V5 needs a trainable ONN. Enable material layers and set fixed_teacher_and_onn=False.")
-            self.v5_metrics = V5_METRICS[mode]
-            self.schedule_teacher = mode in ("teacher_student_v5_1", "teacher_student_v5_3", "teacher_student_v5_4")
+            self.v5_metrics = OPTICAL_METRICS[mode]
+            self.schedule_teacher = mode in ("teacher_student_v5_1", "teacher_student_v5_3", "teacher_student_v5_4", V6_1)
             self.schedule_kd = mode == "teacher_student_v5_4"
             self.feature_weight = settings.get("feature_distillation_weight", 0.05)
             self.total_steps = cfg.TRAINING_CONFIG["max_iterations"]
@@ -262,7 +262,7 @@ def build_model(cfg, *, inference=False):
         student = options["model_name"]
         feature_weight = settings.get("feature_distillation_weight", 0.05)
         output_weight = settings.get("distillation_loss_weight", 0.05)
-        if mode in V5_MODES:
+        if mode in OPTICAL_MODES:
             if student.lower() != "nafnet" or teacher.lower() != "nafnet":
                 raise ValueError("V5 requires NAFNet Student and Teacher.")
             if cfg.TRAINING_CONFIG.get("student_loss", cfg.TRAINING_CONFIG["loss"]) != "MSE":
